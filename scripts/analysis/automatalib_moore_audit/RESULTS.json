@@ -1,0 +1,2644 @@
+{
+  "automatalib_version": "13.0.0",
+  "protocol": {
+    "schema_version": "canonical_v4",
+    "protocol_name": "canonical-v4",
+    "decoder": "method_standard_online",
+    "decoder_configuration_source": "snapshot",
+    "online_inference_mode": "frozen_recursive",
+    "inference_state_initialisation": "method_standard_reset",
+    "inference_state_reset_policy": "reset_per_walk",
+    "initial_timestep_policy": "include_all",
+    "burn_in_steps": 0,
+    "evaluation_seed": 0,
+    "number_of_walks": 100,
+    "walk_length": 10000,
+    "start_state_policy": "uniform_open_positions",
+    "environment": "maze",
+    "environment_implementation_version": "v3",
+    "sensor": "cardinal distance",
+    "sensor_range": 1,
+    "rand_prob": 0.3,
+    "valid_trajectories_only": false,
+    "ground_truth_source": "empirical_held_out_counts",
+    "primary_tv_aggregation": "evaluation_occupancy",
+    "secondary_tv_aggregations": [
+      "macro"
+    ],
+    "primary_self_loop_policy": "include",
+    "diagnostic_self_loop_policy": "conditional_non_self_loop",
+    "collapsed_action_marginalisation": "evaluation_policy",
+    "collapsed_state_aggregation": "evaluation_occupancy",
+    "optional_collapsed_action_marginalisations": [],
+    "edge_thresholds": [
+      0.2
+    ],
+    "unmatched_state_policy": "explicit_sink",
+    "alignment_policy": "many_to_one_wta",
+    "alignment_tie_breaking": "smallest_sorted_state_id"
+  },
+  "selected_walks": [
+    0,
+    1,
+    2
+  ],
+  "levels": [
+    {
+      "level": 13,
+      "cache": "results/current/studies/ambiguity_response_ablation/evaluation_caches/canonical-v4-1e15aac97fcf16ae/walks/level=13_sensor=cardinal distance_range=1_rand=0.3_eval-seed=0.npz",
+      "cache_sha256": "fd110b5d1b8609c4be24db5e3b6b1b0cddcf28e507f707d83322f9b6bb80603d",
+      "physical_state_count": 8,
+      "state_action_pair_count": 32,
+      "positions": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          3
+        ]
+      ],
+      "outputs": [
+        [
+          0,
+          1,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          1,
+          1
+        ],
+        [
+          1,
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          0,
+          1
+        ]
+      ],
+      "transitions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          0,
+          2,
+          3
+        ],
+        [
+          0,
+          3,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1
+        ],
+        [
+          1,
+          3,
+          0
+        ],
+        [
+          2,
+          0,
+          2
+        ],
+        [
+          2,
+          1,
+          2
+        ],
+        [
+          2,
+          2,
+          4
+        ],
+        [
+          2,
+          3,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          1,
+          3
+        ],
+        [
+          3,
+          2,
+          5
+        ],
+        [
+          3,
+          3,
+          3
+        ],
+        [
+          4,
+          0,
+          2
+        ],
+        [
+          4,
+          1,
+          4
+        ],
+        [
+          4,
+          2,
+          7
+        ],
+        [
+          4,
+          3,
+          4
+        ],
+        [
+          5,
+          0,
+          3
+        ],
+        [
+          5,
+          1,
+          6
+        ],
+        [
+          5,
+          2,
+          5
+        ],
+        [
+          5,
+          3,
+          5
+        ],
+        [
+          6,
+          0,
+          6
+        ],
+        [
+          6,
+          1,
+          7
+        ],
+        [
+          6,
+          2,
+          6
+        ],
+        [
+          6,
+          3,
+          5
+        ],
+        [
+          7,
+          0,
+          4
+        ],
+        [
+          7,
+          1,
+          7
+        ],
+        [
+          7,
+          2,
+          7
+        ],
+        [
+          7,
+          3,
+          6
+        ]
+      ],
+      "walks": [
+        {
+          "walk": 0,
+          "rows": 10000
+        },
+        {
+          "walk": 1,
+          "rows": 10000
+        },
+        {
+          "walk": 2,
+          "rows": 10000
+        }
+      ],
+      "coverage_complete": true,
+      "deterministic": true,
+      "minimized_moore_state_count": 8,
+      "equivalence_classes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ],
+        [
+          4
+        ],
+        [
+          5
+        ],
+        [
+          6
+        ],
+        [
+          7
+        ]
+      ],
+      "all_classes_singleton": true,
+      "perceptually_aliased_pair_count": 2,
+      "separating_sequences": [
+        {
+          "states": [
+            1,
+            6
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "0,1,0,1",
+              "0,0,1,1"
+            ],
+            [
+              "0,1,0,1",
+              "1,0,0,1"
+            ]
+          ]
+        },
+        {
+          "states": [
+            3,
+            4
+          ],
+          "actions": [
+            0
+          ],
+          "output_traces": [
+            [
+              "1,0,1,0",
+              "0,1,1,0"
+            ],
+            [
+              "1,0,1,0",
+              "0,0,1,1"
+            ]
+          ]
+        }
+      ],
+      "characterizing_set": [
+        {
+          "actions": [],
+          "length": 0
+        },
+        {
+          "actions": [
+            0
+          ],
+          "length": 1
+        },
+        {
+          "actions": [
+            1
+          ],
+          "length": 1
+        }
+      ],
+      "characterizing_set_word_count": 3,
+      "characterizing_set_word_lengths": [
+        0,
+        1,
+        1
+      ],
+      "characterizing_set_max_word_length": 1,
+      "characterizing_set_mean_word_length": 0.6666666666666666,
+      "characterizing_set_median_word_length": 1,
+      "characterizing_set_covers_all_distinguishable_pairs": true,
+      "characterizing_set_distinguishes_all_distinct_physical_states": true,
+      "characterizing_set_pair_coverage": [
+        {
+          "states": [
+            0,
+            1
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            2
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            6
+          ],
+          "distinguishing_word_indices": [
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            3,
+            4
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            3,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            3,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            4,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            4,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            4,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            5,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            5,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            6,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "characterizing_set_aliased_pair_coverage": [
+        {
+          "states": [
+            1,
+            6
+          ],
+          "distinguishing_word_indices": [
+            2
+          ]
+        },
+        {
+          "states": [
+            3,
+            4
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "level": 20,
+      "cache": "results/current/studies/ambiguity_response_ablation/evaluation_caches/canonical-v4-1e15aac97fcf16ae/walks/level=20_sensor=cardinal distance_range=1_rand=0.3_eval-seed=0.npz",
+      "cache_sha256": "1d22d09ae2ef1093598324893840b99a6c3767c3434678065c64734ab03d950d",
+      "physical_state_count": 5,
+      "state_action_pair_count": 20,
+      "positions": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          1,
+          5
+        ]
+      ],
+      "outputs": [
+        [
+          0,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          0,
+          1
+        ]
+      ],
+      "transitions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          0,
+          3,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1
+        ],
+        [
+          1,
+          3,
+          0
+        ],
+        [
+          2,
+          0,
+          2
+        ],
+        [
+          2,
+          1,
+          3
+        ],
+        [
+          2,
+          2,
+          2
+        ],
+        [
+          2,
+          3,
+          1
+        ],
+        [
+          3,
+          0,
+          3
+        ],
+        [
+          3,
+          1,
+          4
+        ],
+        [
+          3,
+          2,
+          3
+        ],
+        [
+          3,
+          3,
+          2
+        ],
+        [
+          4,
+          0,
+          4
+        ],
+        [
+          4,
+          1,
+          4
+        ],
+        [
+          4,
+          2,
+          4
+        ],
+        [
+          4,
+          3,
+          3
+        ]
+      ],
+      "walks": [
+        {
+          "walk": 0,
+          "rows": 10000
+        },
+        {
+          "walk": 1,
+          "rows": 10000
+        },
+        {
+          "walk": 2,
+          "rows": 10000
+        }
+      ],
+      "coverage_complete": true,
+      "deterministic": true,
+      "minimized_moore_state_count": 5,
+      "equivalence_classes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ],
+        [
+          4
+        ]
+      ],
+      "all_classes_singleton": true,
+      "perceptually_aliased_pair_count": 3,
+      "separating_sequences": [
+        {
+          "states": [
+            1,
+            2
+          ],
+          "actions": [
+            3
+          ],
+          "output_traces": [
+            [
+              "0,1,0,1",
+              "0,1,0,0"
+            ],
+            [
+              "0,1,0,1",
+              "0,1,0,1"
+            ]
+          ]
+        },
+        {
+          "states": [
+            1,
+            3
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "0,1,0,1",
+              "0,1,0,1"
+            ],
+            [
+              "0,1,0,1",
+              "0,0,0,1"
+            ]
+          ]
+        },
+        {
+          "states": [
+            2,
+            3
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "0,1,0,1",
+              "0,1,0,1"
+            ],
+            [
+              "0,1,0,1",
+              "0,0,0,1"
+            ]
+          ]
+        }
+      ],
+      "characterizing_set": [
+        {
+          "actions": [],
+          "length": 0
+        },
+        {
+          "actions": [
+            3
+          ],
+          "length": 1
+        },
+        {
+          "actions": [
+            1
+          ],
+          "length": 1
+        }
+      ],
+      "characterizing_set_word_count": 3,
+      "characterizing_set_word_lengths": [
+        0,
+        1,
+        1
+      ],
+      "characterizing_set_max_word_length": 1,
+      "characterizing_set_mean_word_length": 0.6666666666666666,
+      "characterizing_set_median_word_length": 1,
+      "characterizing_set_covers_all_distinguishable_pairs": true,
+      "characterizing_set_distinguishes_all_distinct_physical_states": true,
+      "characterizing_set_pair_coverage": [
+        {
+          "states": [
+            0,
+            1
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            2
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            0,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            3
+          ],
+          "distinguishing_word_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            1,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            3
+          ],
+          "distinguishing_word_indices": [
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            3,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "characterizing_set_aliased_pair_coverage": [
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            3
+          ],
+          "distinguishing_word_indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "states": [
+            2,
+            3
+          ],
+          "distinguishing_word_indices": [
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "level": 21,
+      "cache": "results/current/studies/ambiguity_response_ablation/evaluation_caches/canonical-v4-1e15aac97fcf16ae/walks/level=21_sensor=cardinal distance_range=1_rand=0.3_eval-seed=0.npz",
+      "cache_sha256": "cabc951fe88e604d885b001d5bba1e46df4206b3319e56c9f7f61469c9f8ee50",
+      "physical_state_count": 4,
+      "state_action_pair_count": 16,
+      "positions": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          1,
+          4
+        ]
+      ],
+      "outputs": [
+        [
+          0,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          0,
+          1
+        ]
+      ],
+      "transitions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          0,
+          3,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1
+        ],
+        [
+          1,
+          3,
+          0
+        ],
+        [
+          2,
+          0,
+          2
+        ],
+        [
+          2,
+          1,
+          3
+        ],
+        [
+          2,
+          2,
+          2
+        ],
+        [
+          2,
+          3,
+          1
+        ],
+        [
+          3,
+          0,
+          3
+        ],
+        [
+          3,
+          1,
+          3
+        ],
+        [
+          3,
+          2,
+          3
+        ],
+        [
+          3,
+          3,
+          2
+        ]
+      ],
+      "walks": [
+        {
+          "walk": 0,
+          "rows": 10000
+        },
+        {
+          "walk": 1,
+          "rows": 10000
+        },
+        {
+          "walk": 2,
+          "rows": 10000
+        }
+      ],
+      "coverage_complete": true,
+      "deterministic": true,
+      "minimized_moore_state_count": 4,
+      "equivalence_classes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ]
+      ],
+      "all_classes_singleton": true,
+      "perceptually_aliased_pair_count": 1,
+      "separating_sequences": [
+        {
+          "states": [
+            1,
+            2
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "0,1,0,1",
+              "0,1,0,1"
+            ],
+            [
+              "0,1,0,1",
+              "0,0,0,1"
+            ]
+          ]
+        }
+      ],
+      "characterizing_set": [
+        {
+          "actions": [],
+          "length": 0
+        },
+        {
+          "actions": [
+            1
+          ],
+          "length": 1
+        }
+      ],
+      "characterizing_set_word_count": 2,
+      "characterizing_set_word_lengths": [
+        0,
+        1
+      ],
+      "characterizing_set_max_word_length": 1,
+      "characterizing_set_mean_word_length": 0.5,
+      "characterizing_set_median_word_length": 0.5,
+      "characterizing_set_covers_all_distinguishable_pairs": true,
+      "characterizing_set_distinguishes_all_distinct_physical_states": true,
+      "characterizing_set_pair_coverage": [
+        {
+          "states": [
+            0,
+            1
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            2
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        }
+      ],
+      "characterizing_set_aliased_pair_coverage": [
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "level": 22,
+      "cache": "results/current/studies/ambiguity_response_ablation/evaluation_caches/canonical-v4-1e15aac97fcf16ae/walks/level=22_sensor=cardinal distance_range=1_rand=0.3_eval-seed=0.npz",
+      "cache_sha256": "670556836de4d085cbb3a80f98f502f67f4e9f8f44027ad22537d2d3ac35347a",
+      "physical_state_count": 12,
+      "state_action_pair_count": 48,
+      "positions": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          3
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "outputs": [
+        [
+          0,
+          1,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          0,
+          0,
+          1,
+          1
+        ],
+        [
+          1,
+          1,
+          1,
+          0
+        ],
+        [
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          1,
+          0,
+          1,
+          1
+        ],
+        [
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          0,
+          1
+        ]
+      ],
+      "transitions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          0,
+          2,
+          4
+        ],
+        [
+          0,
+          3,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          5
+        ],
+        [
+          1,
+          3,
+          0
+        ],
+        [
+          2,
+          0,
+          2
+        ],
+        [
+          2,
+          1,
+          3
+        ],
+        [
+          2,
+          2,
+          6
+        ],
+        [
+          2,
+          3,
+          1
+        ],
+        [
+          3,
+          0,
+          3
+        ],
+        [
+          3,
+          1,
+          3
+        ],
+        [
+          3,
+          2,
+          7
+        ],
+        [
+          3,
+          3,
+          2
+        ],
+        [
+          4,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          5
+        ],
+        [
+          4,
+          2,
+          8
+        ],
+        [
+          4,
+          3,
+          4
+        ],
+        [
+          5,
+          0,
+          1
+        ],
+        [
+          5,
+          1,
+          6
+        ],
+        [
+          5,
+          2,
+          9
+        ],
+        [
+          5,
+          3,
+          4
+        ],
+        [
+          6,
+          0,
+          2
+        ],
+        [
+          6,
+          1,
+          7
+        ],
+        [
+          6,
+          2,
+          10
+        ],
+        [
+          6,
+          3,
+          5
+        ],
+        [
+          7,
+          0,
+          3
+        ],
+        [
+          7,
+          1,
+          7
+        ],
+        [
+          7,
+          2,
+          11
+        ],
+        [
+          7,
+          3,
+          6
+        ],
+        [
+          8,
+          0,
+          4
+        ],
+        [
+          8,
+          1,
+          9
+        ],
+        [
+          8,
+          2,
+          8
+        ],
+        [
+          8,
+          3,
+          8
+        ],
+        [
+          9,
+          0,
+          5
+        ],
+        [
+          9,
+          1,
+          10
+        ],
+        [
+          9,
+          2,
+          9
+        ],
+        [
+          9,
+          3,
+          8
+        ],
+        [
+          10,
+          0,
+          6
+        ],
+        [
+          10,
+          1,
+          11
+        ],
+        [
+          10,
+          2,
+          10
+        ],
+        [
+          10,
+          3,
+          9
+        ],
+        [
+          11,
+          0,
+          7
+        ],
+        [
+          11,
+          1,
+          11
+        ],
+        [
+          11,
+          2,
+          11
+        ],
+        [
+          11,
+          3,
+          10
+        ]
+      ],
+      "walks": [
+        {
+          "walk": 0,
+          "rows": 10000
+        },
+        {
+          "walk": 1,
+          "rows": 10000
+        },
+        {
+          "walk": 2,
+          "rows": 10000
+        }
+      ],
+      "coverage_complete": true,
+      "deterministic": true,
+      "minimized_moore_state_count": 12,
+      "equivalence_classes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ],
+        [
+          4
+        ],
+        [
+          5
+        ],
+        [
+          6
+        ],
+        [
+          7
+        ],
+        [
+          8
+        ],
+        [
+          9
+        ],
+        [
+          10
+        ],
+        [
+          11
+        ]
+      ],
+      "all_classes_singleton": true,
+      "perceptually_aliased_pair_count": 3,
+      "separating_sequences": [
+        {
+          "states": [
+            1,
+            2
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "0,1,1,1",
+              "0,1,1,1"
+            ],
+            [
+              "0,1,1,1",
+              "0,0,1,1"
+            ]
+          ]
+        },
+        {
+          "states": [
+            5,
+            6
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "1,1,1,1",
+              "1,1,1,1"
+            ],
+            [
+              "1,1,1,1",
+              "1,0,1,1"
+            ]
+          ]
+        },
+        {
+          "states": [
+            9,
+            10
+          ],
+          "actions": [
+            1
+          ],
+          "output_traces": [
+            [
+              "1,1,0,1",
+              "1,1,0,1"
+            ],
+            [
+              "1,1,0,1",
+              "1,0,0,1"
+            ]
+          ]
+        }
+      ],
+      "characterizing_set": [
+        {
+          "actions": [],
+          "length": 0
+        },
+        {
+          "actions": [
+            1
+          ],
+          "length": 1
+        }
+      ],
+      "characterizing_set_word_count": 2,
+      "characterizing_set_word_lengths": [
+        0,
+        1
+      ],
+      "characterizing_set_max_word_length": 1,
+      "characterizing_set_mean_word_length": 0.5,
+      "characterizing_set_median_word_length": 0.5,
+      "characterizing_set_covers_all_distinguishable_pairs": true,
+      "characterizing_set_distinguishes_all_distinct_physical_states": true,
+      "characterizing_set_pair_coverage": [
+        {
+          "states": [
+            0,
+            1
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            2
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            0,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            1,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            3
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            2,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            4
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            3,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            5
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            6
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            4,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            6
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            6,
+            7
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            6,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            6,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            6,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            6,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            7,
+            8
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            7,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            7,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            7,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            8,
+            9
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            8,
+            10
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            8,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            9,
+            10
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            9,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        },
+        {
+          "states": [
+            10,
+            11
+          ],
+          "distinguishing_word_indices": [
+            0,
+            1
+          ]
+        }
+      ],
+      "characterizing_set_aliased_pair_coverage": [
+        {
+          "states": [
+            1,
+            2
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            5,
+            6
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        },
+        {
+          "states": [
+            9,
+            10
+          ],
+          "distinguishing_word_indices": [
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}
