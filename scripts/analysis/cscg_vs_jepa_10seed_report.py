@@ -9,7 +9,7 @@ Writes into --sweep:
   summary.csv               mean, SD, 95% t-CI per allocation x level x arm x metric
   paired_differences.csv    EM-JEPA minus each EM arm, paired by seed (mean, 95% CI, Wilcoxon p, wins)
   learning_curves.csv       every checkpoint, all seeds
-  learning_curves_<alloc>.png   mean +/- SD per level (rows) x metric (columns)
+  learning_curves_<alloc>.png   mean and 95% t-CI per level (rows) x metric (columns)
   compute_per_seed.csv      final train_seconds and work_entries per case
   results.md                headline tables and computational cost
 """
@@ -157,9 +157,9 @@ def plot(curves: pd.DataFrame, alloc: str, path: Path, decoder: str):
                 g = data[(data.level == level) & (data.arm == label)].groupby("step")[metric]
                 if g.ngroups == 0:
                     continue
-                m, s = g.mean(), g.std(ddof=1).fillna(0)
+                m, half = g.mean(), g.agg(ci95).fillna(0)
                 ax.plot(m.index, m.values, color=colour, ls=ls, lw=1.6, label=label)
-                ax.fill_between(m.index, m - s, m + s, color=colour, alpha=0.12, lw=0)
+                ax.fill_between(m.index, m - half, m + half, color=colour, alpha=0.15, lw=0)
             ax.grid(True, color=GRID, lw=0.6)
             ax.tick_params(colors=MUTED, labelsize=7.5)
             for side in ("top", "right"):
@@ -174,7 +174,7 @@ def plot(curves: pd.DataFrame, alloc: str, path: Path, decoder: str):
     fig.legend(handles, labels, loc="upper center", ncol=len(labels), frameon=False, fontsize=9,
                bbox_to_anchor=(0.5, 1.0))
     n = data.groupby(["level", "arm"]).seed.nunique().min()
-    fig.suptitle(f"EM vs EM-JEPA, {alloc} clones, {decoder} decoder: mean ± SD over {n} seeds", fontsize=10.5, color=INK, y=1.03)
+    fig.suptitle(f"EM vs EM-JEPA, {alloc} clones, {decoder} decoder: mean and 95% CI over {n} seeds", fontsize=10.5, color=INK, y=1.03)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(path, dpi=150, facecolor="#fcfcfb", bbox_inches="tight")
     plt.close(fig)
