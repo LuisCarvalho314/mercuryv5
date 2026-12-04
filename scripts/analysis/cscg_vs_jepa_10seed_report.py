@@ -3,17 +3,20 @@
 PYTHONPATH=.:src .venv/bin/python scripts/analysis/cscg_vs_jepa_10seed_report.py \
     --sweep results/diagnostics/cscg_vs_jepa_10seed_20k_p0.8
 
-Training-matched decoder, student model only. Writes into --sweep:
+Student model only; --decoder picks the decoder rows (default training_matched; others suffix every output).
+Writes into --sweep:
   final_per_seed.csv        final-step metrics, one row per allocation x level x seed x arm
   summary.csv               mean, SD, 95% t-CI per allocation x level x arm x metric
   paired_differences.csv    EM-JEPA minus each EM arm, paired by seed (mean, 95% CI, Wilcoxon p, wins)
   learning_curves.csv       every checkpoint, all seeds
   learning_curves_<alloc>.png   mean +/- SD per level (rows) x metric (columns)
-  results.md                headline tables
+  compute_per_seed.csv      final train_seconds and work_entries per case
+  results.md                headline tables and computational cost
 """
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib
@@ -48,7 +51,7 @@ LABEL = {m: l for m, l, _ in METRICS}
 HIGHER = {m: h for m, _, h in METRICS}
 
 
-def load(sweep: Path, evaluation: str) -> pd.DataFrame:
+def load(sweep: Path, evaluation: str, decoder: str) -> pd.DataFrame:
     frames = []
     for alloc_dir in sorted(p for p in sweep.iterdir() if p.is_dir()):
         for folder, method, label, *_ in ARMS:
@@ -57,12 +60,48 @@ def load(sweep: Path, evaluation: str) -> pd.DataFrame:
                 print(f"skip {alloc_dir.name}/{label}: no {path}")
                 continue
             frame = pd.read_csv(path)
-            frame = frame[(frame.method == method) & (frame.decoder == "training_matched")].copy()
+            frame = frame[(frame.method == method) & (frame.decoder == decoder)].copy()
             frame["allocation"], frame["arm"] = alloc_dir.name, label
             frames.append(frame)
     if not frames:
         raise SystemExit(f"no evaluations named {evaluation} under {sweep}")
     return pd.concat(frames, ignore_index=True)
+
+
+METHOD_LABEL = {method: label for _, method, label, *_ in ARMS}
+
+
+def compute(sweep: Path) -> pd.DataFrame:
+    """Final-checkpoint training cost per case: wall-clock seconds and counted tensor-entry work."""
+    rows = []
+    for path in sorted(sweep.glob("*/*/level=*/seed=*/*/rows.json")):
+        final = json.loads(path.read_text())[-1]
+        if final["method"] not in METHOD_LABEL:
+            continue
+        rows.append(dict(allocation=path.relative_to(sweep).parts[0], level=final["level"], seed=final["seed"],
+                         arm=METHOD_LABEL[final["method"]], train_seconds=final["train_seconds"],
+                         work_entries=final["work_entries"]))
+    return pd.DataFrame(rows)
+
+
+def compute_markdown(cost: pd.DataFrame) -> str:
+    out = ["## Computational cost (final checkpoint, mean over seeds)", "",
+           "`train_seconds` is wall-clock with 8 concurrent processes on one machine (indicative only); "
+           "`work_entries` is the runner's hardware-independent count of tensor entries touched.", ""]
+    for alloc in sorted(cost.allocation.unique()):
+        c = cost[cost.allocation == alloc]
+        out += [f"### {alloc}", "",
+                "| Level | Short EM s | Long EM s | EM-JEPA s | time JEPA/Long | Short EM work (M) | Long EM work (M) "
+                "| EM-JEPA work (M) | work JEPA/Long |", "|---|---|---|---|---|---|---|---|---|"]
+        for level in sorted(c.level.unique()):
+            m = c[c.level == level].groupby("arm")[["train_seconds", "work_entries"]].mean()
+            t, w = m.train_seconds, m.work_entries / 1e6
+            get = lambda x, a: x.get(a, float("nan"))
+            out.append(f"| {level} | {get(t, 'Short EM'):.1f} | {get(t, 'Long EM'):.1f} | {get(t, 'EM-JEPA'):.1f} | "
+                       f"{get(t, 'EM-JEPA') / get(t, 'Long EM'):.2f} | {get(w, 'Short EM'):.1f} | {get(w, 'Long EM'):.1f} | "
+                       f"{get(w, 'EM-JEPA'):.1f} | {get(w, 'EM-JEPA') / get(w, 'Long EM'):.2f} |")
+        out.append("")
+    return "\n".join(out)
 
 
 def ci95(values):
@@ -106,7 +145,7 @@ def paired(final: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def plot(curves: pd.DataFrame, alloc: str, path: Path):
+def plot(curves: pd.DataFrame, alloc: str, path: Path, decoder: str):
     data = curves[curves.allocation == alloc]
     levels = sorted(data.level.unique())
     fig, axes = plt.subplots(len(levels), len(PLOT_METRICS), figsize=(3.1 * len(PLOT_METRICS), 2.3 * len(levels)),
@@ -135,7 +174,7 @@ def plot(curves: pd.DataFrame, alloc: str, path: Path):
     fig.legend(handles, labels, loc="upper center", ncol=len(labels), frameon=False, fontsize=9,
                bbox_to_anchor=(0.5, 1.0))
     n = data.groupby(["level", "arm"]).seed.nunique().min()
-    fig.suptitle(f"EM vs EM-JEPA, {alloc} clones: mean ± SD over {n} seeds", fontsize=10.5, color=INK, y=1.03)
+    fig.suptitle(f"EM vs EM-JEPA, {alloc} clones, {decoder} decoder: mean ± SD over {n} seeds", fontsize=10.5, color=INK, y=1.03)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(path, dpi=150, facecolor="#fcfcfb", bbox_inches="tight")
     plt.close(fig)
@@ -145,9 +184,9 @@ def fmt(mean, ci):
     return f"{mean:.3f} ± {ci:.3f}" if np.isfinite(ci) else f"{mean:.3f}"
 
 
-def markdown(summary, diffs, sweep, evaluation):
+def markdown(summary, diffs, sweep, evaluation, decoder):
     out = [f"# EM vs EM-JEPA — {sweep.name}", "",
-           f"Training-matched decoder, student model, final checkpoint. Evaluation: `{evaluation}`. "
+           f"Decoder `{decoder}`, student model, final checkpoint. Evaluation: `{evaluation}`. "
            "Cells are mean ± 95% t-CI over seeds. Paired differences are EM-JEPA − baseline by seed; "
            "wins count seeds where EM-JEPA is better (lower for NLL); p is two-sided Wilcoxon signed-rank.", ""]
     for alloc in sorted(summary.allocation.unique()):
@@ -182,18 +221,24 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--sweep", type=Path, default=Path("results/diagnostics/cscg_vs_jepa_10seed_20k_p0.8"))
     p.add_argument("--evaluation", default="evaluation_v5_training_matched_walks10x1000_p0.8")
+    p.add_argument("--decoder", default="training_matched",
+                   help="Decoder rows to report, e.g. training_matched or viterbi100_pc0.001")
     args = p.parse_args()
-    curves = load(args.sweep, args.evaluation)
-    curves.to_csv(args.sweep / "learning_curves.csv", index=False)
+    tag = "" if args.decoder == "training_matched" else f"_{args.decoder}"
+    curves = load(args.sweep, args.evaluation, args.decoder)
+    curves.to_csv(args.sweep / f"learning_curves{tag}.csv", index=False)
     final = curves[curves.step == curves.step.max()]
-    final.to_csv(args.sweep / "final_per_seed.csv", index=False)
+    final.to_csv(args.sweep / f"final_per_seed{tag}.csv", index=False)
     summary, diffs = summarise(final), paired(final)
-    summary.to_csv(args.sweep / "summary.csv", index=False)
-    diffs.to_csv(args.sweep / "paired_differences.csv", index=False)
+    summary.to_csv(args.sweep / f"summary{tag}.csv", index=False)
+    diffs.to_csv(args.sweep / f"paired_differences{tag}.csv", index=False)
     for alloc in sorted(curves.allocation.unique()):
-        plot(curves, alloc, args.sweep / f"learning_curves_{alloc}.png")
-    (args.sweep / "results.md").write_text(markdown(summary, diffs, args.sweep, args.evaluation) + "\n")
-    print(f"wrote {args.sweep / 'results.md'}")
+        plot(curves, alloc, args.sweep / f"learning_curves_{alloc}{tag}.png", args.decoder)
+    cost = compute(args.sweep)
+    cost.to_csv(args.sweep / "compute_per_seed.csv", index=False)
+    (args.sweep / f"results{tag}.md").write_text(markdown(summary, diffs, args.sweep, args.evaluation, args.decoder)
+                                                 + "\n" + compute_markdown(cost) + "\n")
+    print(f"wrote {args.sweep / f'results{tag}.md'}")
 
 
 if __name__ == "__main__":
