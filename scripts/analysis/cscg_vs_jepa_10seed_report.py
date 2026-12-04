@@ -37,13 +37,13 @@ METRICS = [  # (column, label, higher is better)
     ("action_edge_f1_auc", "Action edge F1 AUC", True),
     ("action_no_self_loop_edge_f1_auc", "Non-self-loop edge F1 AUC", True),
     ("latent_precision", "Latent precision", True),
-    ("latent_recall", "Latent recall", True),
+    ("latent_recall", "Concentration (latent recall)", True),
     ("eval_nll_bps", "Held-out NLL (bits/step)", False),
     ("state_coverage", "State coverage", True),
     ("clone_utilisation", "Clone utilisation", True),
 ]
 PLOT_METRICS = ["action_tv_similarity", "action_no_self_loop_tv_similarity", "action_edge_f1_auc",
-                "latent_precision", "eval_nll_bps"]
+                "latent_precision", "latent_recall", "eval_nll_bps"]
 HEADLINE = ["action_tv_similarity", "action_no_self_loop_tv_similarity", "action_edge_f1_auc",
             "latent_precision", "latent_recall", "eval_nll_bps"]
 INK, MUTED, GRID = "#2b2b29", "#6b6a64", "#e4e3de"
