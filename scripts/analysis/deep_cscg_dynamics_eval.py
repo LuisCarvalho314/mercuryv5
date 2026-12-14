@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import run_deep_cscg_experiment as runner  # noqa: E402
 from mercury_runs.algorithms.cscg import deep_cscg as dc  # noqa: E402
+from mercury_runs.algorithms.cscg import deep_cscg_composition as cc  # noqa: E402
 from mercury_runs.algorithms.cscg import deep_cscg_dynamics as dd  # noqa: E402
 from mercury_runs.algorithms.cscg.prepare import map_to_indices, to_indices  # noqa: E402
 from mercury_runs.application.evaluation_protocol import default_canonical_v4_protocol  # noqa: E402
@@ -78,7 +79,72 @@ def load_walks(study_root, level, rand_prob, evaluation_seed, n_walks, length, v
 
 # --------------------------------------------------------------------------- models
 # Arms trained by other runners, evaluated as the architecture they share (same tensors, same filtering).
-ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_compatible": "readout_product"}
+ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_compatible": "readout_product",
+         "jepa_mono_matched": "mono_matched",
+         **{f"jepa_{c}_{v}": "readout_product" for c in ("mix", "bilinear", "concat") for v in ("gt", "pairs")}}
+
+
+def is_composed(arm):
+    parts = arm.split("_")
+    return len(parts) == 3 and parts[0] == "jepa" and parts[1] in ("mix", "bilinear", "concat")
+
+
+def load_composed(case_dir, row, model, capacity, n_obs, seed):
+    cm = cc.ComposedModel(n_obs, 4, seed, capacity["expert_clones"], row["composition"], np.asarray(row["output_counts"]))
+    with torch.no_grad():
+        for k, e in enumerate(cm.experts):
+            e.W.copy_(model.experts[k].W)
+    cm.composition.load_state_dict(torch.load(case_dir / "composition.pt"))
+    return cm
+
+
+def composed_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks):
+    """Composed representations (learned composition of the experts' filtered beliefs) and diagnostics.
+    composed_empirical: soft transition model of the composed beliefs estimated on the calibration walks;
+    composed_induced: row-stochastic projection of the least-squares induced operator (mixture, bilinear)."""
+    cm = load_composed(case_dir, row, model, capacity, n_obs, seed)
+    comp = cm.composition
+    tw = [cc.composed_walk(cm, w["x"], w["a"]) for w in test_walks]
+    cw = [cc.composed_walk(cm, w["x"], w["a"]) for w in cal_walks]
+    test_b, cal_b = [r["filtered"] for r in tw], [r["filtered"] for r in cw]
+    _, soft = empirical_tensors(cal_b, [b.argmax(1) for b in cal_b], cal_walks, comp.V)
+    reps = {"composed_empirical": dict(T=row_normalise(soft), test_b=test_b, cal_b=cal_b)}
+    extra = {}
+    T1, T2 = (e.log_T().exp().detach().numpy() for e in cm.experts)
+
+    def belief_tv(T):
+        v = [0.5 * np.abs(r["predicted"] - np.einsum("tv,tvw->tw", r["filtered"][:-1], T[w["a"]])).sum(1)
+             for r, w in zip(tw, test_walks)]
+        return float(np.concatenate(v).mean())
+    extra["composed_empirical_operator_belief_tv"] = belief_tv(reps["composed_empirical"]["T"])
+    op = cc.induced_operator(comp, T1, T2)
+    if op is not None:
+        reps["composed_induced"] = dict(T=op["A_projected"], test_b=test_b, cal_b=cal_b)
+        extra.update(composed_operator_relative_residual=float(np.mean(op["relative_residual"])),
+                     composed_operator_relative_residual_by_action=op["relative_residual"],
+                     composed_operator_negative_mass=op["negative_mass"],
+                     composed_induced_operator_belief_tv=belief_tv(op["A_projected"]))
+    x_test = np.concatenate([w["x"] for w in test_walks]); pos_test = np.concatenate([w["pos"] for w in test_walks])
+    h_cell = runner.conditional_entropy(pos_test, x_test)
+    b_flat = np.concatenate(test_b)
+    extra["composed_nll_bits"] = float(-np.concatenate([r["log_p"] for r in tw]).mean() / LN2)
+    extra["composed_cell_info_frac"] = runner.fraction(runner.conditional_mi(b_flat, pos_test, x_test), h_cell)
+    extra["composed_output_utilisation"] = cc.output_utilisation(comp.out_obs.numpy(), b_flat.sum(0))
+    extra["composed_occupied_states"] = int(len(np.unique(b_flat.argmax(1))))
+    extra["composed_states"] = int(comp.V)
+    extra["composed_belief_entropy_bits"] = float(entropy_bits(b_flat).mean())
+    for k in (0, 1):
+        lw = [cc.composed_walk(cm, w["x"], w["a"], lesion=(k,)) for w in test_walks]
+        lb = np.concatenate([r["filtered"] for r in lw])
+        extra[f"lesion{k + 1}_composed_nll_bits"] = float(-np.concatenate([r["log_p"] for r in lw]).mean() / LN2)
+        extra[f"lesion{k + 1}_composed_tv"] = float(0.5 * np.abs(lb - b_flat).sum(1).mean())
+        extra[f"lesion{k + 1}_composed_cell_info_frac"] = runner.fraction(runner.conditional_mi(lb, pos_test, x_test), h_cell)
+    stats = cc.map_statistics(comp.point_maps())
+    for who in sorted({w for _, w in stats}):
+        sel = [v for (o, w), v in stats.items() if w == who]
+        extra[f"map_{who}_effective_rank_frac"] = float(np.mean([v["effective_rank_frac"] for v in sel if v["effective_rank_frac"] is not None]))
+        extra[f"map_{who}_mean_cosine"] = float(np.mean([v["mean_cosine"] for v in sel]))
+    return cm, reps, extra
 
 
 def build_model(arm, tensors, capacity, n_obs, seed):
@@ -318,7 +384,8 @@ def evaluate_case(args):
                 reps[f"expert{k + 1}"] = dict(T=T_k, test_b=[r["expert_beliefs"][key] for r in test_f],
                                               cal_b=[r["expert_beliefs"][key] for r in cal_f])
             # ---- 1. Joint target-mass categories (hard-decoded sources along test walks; soft predictive)
-            x_train, a_train, _ = runner.training_stream(level, seed, manifest["rand_prob"], manifest["source_steps"], vocabulary)
+            source = manifest.get("source_steps") or max(2000, max(manifest["steps"]))
+            x_train, a_train, _ = runner.training_stream(level, seed, manifest["rand_prob"], source, vocabulary)
             train_f = dc.filter_walk(model, x_train[:steps], a_train[:steps - 1])
             seen_train = np.zeros(N1 * N2, bool)
             seen_train[train_f["expert_beliefs"][0].argmax(1) * N2 + train_f["expert_beliefs"][1].argmax(1)] = True
@@ -349,6 +416,10 @@ def evaluate_case(args):
             result.update(joint_raw_nll_bits=float(-(e1 + e2).mean() / LN2),
                           joint_cond_nll_bits=float(-np.concatenate(poe).mean() / LN2),
                           expert1_nll_bits=float(-e1.mean() / LN2), expert2_nll_bits=float(-e2.mean() / LN2))
+        cmodel = None
+        if is_composed(arm):
+            cmodel, creps, cextra = composed_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks)
+            reps.update(creps); result.update(cextra)
         # ---- 2 + 4A + 4B. Cell-level metrics for every representation (analytical, empirical hard/soft)
         soft_maps, hard_maps = {}, {}
         for name, rep in reps.items():
@@ -426,6 +497,19 @@ def evaluate_case(args):
             acts = np.stack([test_walks[i]["a"][t:t + h] for i, t in idx])
             true_pos = np.array([test_walks[i]["pos"][t + h] for i, t in idx])
             true_x = np.array([test_walks[i]["x"][t + h] for i, t in idx])
+            if cmodel is not None:      # propagate the experts, compose afterwards (no composed operator needed)
+                b1 = np.stack([test_f[i]["expert_beliefs"][0][t] for i, t in idx])
+                b2 = np.stack([test_f[i]["expert_beliefs"][1][t] for i, t in idx])
+                p1, p2 = open_loop(b1, acts, T1, h), open_loop(b2, acts, T2, h)
+                with torch.no_grad():
+                    comp = cmodel.composition
+                    lpJ = comp.compose(comp.params(), *(torch.log(torch.as_tensor(v)).clamp_min(-1e10) for v in (p1, p2)))
+                    bJ = lpJ.exp().numpy()
+                    oJ = comp.obs_log_prob(lpJ).numpy()
+                result[f"open{h}_composed_propagated_obs_nll_bits"] = float(-oJ[np.arange(len(oJ)), true_x].mean() / LN2)
+                scores = position_scores(bJ @ hard_maps["composed_empirical"], true_pos, positions)
+                result.update({f"open{h}_composed_propagated_{k}": v for k, v in scores.items()})
+                result[f"open{h}_composed_propagated_belief_entropy_bits"] = float(entropy_bits(bJ).mean())
             for name, rep in reps.items():
                 if name.startswith("expert"):
                     continue

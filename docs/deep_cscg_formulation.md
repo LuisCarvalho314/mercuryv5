@@ -186,3 +186,151 @@ Statistics are paired per seed (Wilcoxon), using the machinery of the existing s
 * **Training regime:** offline multi-epoch TBPTT on fixed prefixes for every arm, rather than per-arrival online updates. Online Deep-CSCG would need a replacement for the count-based history term, which is a separate research question.
 * **To confirm: arms 2b and 5.** They go beyond the original four arms, but without them the selection-versus-composition question cannot be answered. They add no routing, attention or deep gating.
 * **To confirm: the expert-NLL auxiliary** ($\beta$, Section 4): off by default.
+
+## 9. Deep-CSCG–JEPA with a fixed Cartesian product
+
+Implementation: `src/mercury_runs/algorithms/cscg/deep_cscg_jepa.py`. Tests: `tests/src/mercury_runs/test_deep_cscg_jepa.py`.
+
+**Notation for one transition $t\to t+1$, with $x = x_{t+1}$:**
+* $p_k = f_k T_k[a_t]$ is the causal student prediction of expert $k$. The source belief is the *filtered* $f_t$; the established one-step-smoothed source would contain $x_{t+1}$.
+* $q_k$ is the EMA teacher's smoothed posterior, supported on $C_k(x)$.
+* $\tilde p_k = p_k|_{C_k(x)}$ is the student prediction restricted to $C_k(x)$ and renormalised.
+
+| objective | definition | decomposition | coupling |
+|---|---|---|---|
+| mono | $\mathrm{KL}(q\,\|\,p)$ | $\mathrm{KL}(q\,\|\,\tilde p) - \log p(x)$ | — |
+| unrestricted | $\mathrm{KL}(q_1\otimes q_2\,\|\,p_1\otimes p_2)$ | $\sum_k[\mathrm{KL}(q_k\,\|\,\tilde p_k) - \log p_k(x)]$ | none: exactly separable |
+| compatible | $\mathrm{KL}(q_1\otimes q_2\,\|\,M(p_1\otimes p_2)/Z)$ | $\sum_k \mathrm{KL}(q_k\,\|\,\tilde p_k) - \log p_{\mathrm{PoE}}(x)$ | only through $Z=\sum_o p_1(o)p_2(o)$ |
+
+* Every full-space latent KL contains the observation log-likelihood of its own predictive. Removing that term would require conditioning the student on $x_{t+1}$, which is target leakage.
+* The teacher's joint distribution is a product, so the teacher adds no coupling.
+* Under the within-observation perturbation test of Section 10.3, both fixed products have zero contextual coupling.
+
+**Results** are in `results/diagnostics/deep_cscg_jepa_l23_v1/report_N5000/results.md`:
+* JEPA improves the GT-sized monolith over its NLL twin.
+* Unrestricted JEPA experts become near-exact, redundant row models.
+* The compatible product behaves like the product-readout NLL arm.
+
+## 10. Learnable latent composition (Deep-CSCG–JEPA, arms B–D)
+
+Implementation: `src/mercury_runs/algorithms/cscg/deep_cscg_composition.py`. Tests: `tests/src/mercury_runs/test_deep_cscg_composition.py`. Runner: `scripts/run_deep_cscg_composition_experiment.py`.
+
+**Conventions.** Beliefs are row vectors and maps are row-stochastic.
+* The output vocabulary $V$ has a deterministic emission $e_J$. Each class $o$ receives $m(o)$ states:
+  * **gt** — the GT-sized monolith allocation, $|V|=40$ at level 23;
+  * **pairs** — the compatible-pair count $n_1(o)n_2(o)$, $|V|=130$.
+* All composition logits are randomly initialised from the experts' initial-logit distribution. A uniform initialisation would already be the collapsed fixed point described in 10.2.
+* The teacher is one EMA of every parameter, the composition included. The stochastic maps are averaged as probabilities, as the experts' $T$ are, and concatenation's $W, c$ as raw weights.
+
+### 10.1 The three mechanisms
+
+| arm | student $p^J$ (from $p_1,p_2$) | teacher $q^J$ (from $q_1,q_2$ on $C(x)$) | free parameters at level 23 (gt / pairs) |
+|---|---|---|---|
+| B mixture | $\tfrac12 p_1P_1+\tfrac12 p_2P_2$, with $P_k[i,\cdot]$ a distribution on $V_{e_k(i)}$ | same formula; automatically on $V_x$ | 404 / 1,412 |
+| C bilinear | $c\,W$, where $c = M(p_1\otimes p_2)/Z$ over compatible pairs and $W[(i,j),\cdot]$ is a distribution on $V_{e(i)}$ | same formula; automatically on $V_x$ | 1,138 / 4,054 |
+| D concat | $\mathrm{softmax}(W[p_1;p_2]+c)$ over all of $V$ | $\mathrm{softmax}(W_t[q_1;q_2]+c_t)$ restricted to $V_x$, i.e. conditioned on $x$ | 2,280 / 7,410 |
+
+The experts have 6,272 parameters.
+* **Probability validity.** All three outputs are valid distributions (tested).
+* **Emission semantics.**
+  * B and C preserve deterministic emission semantics exactly: each input clone, or compatible pair, maps only into its own class, so the composition never moves mass between observations.
+  * D's emission is deterministic on $V$, but its observation distribution is produced by the projection itself, so it is not inherited from the experts.
+* **Incompatible pairs in C.** C applies $W$ only to compatible pairs. Incompatible pairs have no consistent observation, so giving them output semantics would break emission compatibility. As a consequence, C with $W=I$ on the pair vocabulary is *exactly* the fixed compatible product (tested).
+
+### 10.2 Implicit observation term and the collapse fixed point
+
+Because $q^J$ is supported on $V_x$,
+$$\mathrm{KL}(q^J\,\|\,p^J) = \underbrace{\mathrm{KL}(q^J\,\|\,p^J(\cdot\mid x))}_{\text{latent}} \;-\; \log p^J(x).$$
+
+| arm | $p^J(x)$, the implicit observation likelihood | depends on composition parameters? |
+|---|---|---|
+| B | $\tfrac12(p_1(x)+p_2(x))$: equal-weight mixture of experts | **no** |
+| C | $p_1(x)p_2(x)/\sum_o p_1(o)p_2(o)$: product of experts, the same term as `readout_product` | **no** |
+| D | $\sum_{v\in V_x}\mathrm{softmax}(W[p_1;p_2]+c)_v$: a learned log-linear readout of the *predicted* beliefs | yes |
+
+D's readout is a restricted `readout_linear`: $R[a] = W\,\mathrm{blockdiag}(T_1[a],T_2[a])^\top$ with no action-specific bias.
+
+**Proposition (collapse is a global minimiser of the composition in B and C).**
+* *Construction.* Fix any experts, and choose a composition constant within each class: $P_k[i,\cdot]=r_{e(i)}$, or $W[(i,j),\cdot]=r_{e(i)}$.
+* *Latent term.* Then $p^J(\cdot\mid x) = q^J = r_x$, so the latent term is exactly 0, and the latent KL is non-negative.
+* *Observation term.* The observation term does not depend on the composition.
+* *Conclusion.* The collapsed map therefore minimises the loss over composition parameters for *every* expert configuration.
+* *What remains.* At that point the loss is the pure mixture NLL for B, or the pure PoE NLL for C. **Collapsed C is exactly the `readout_product` NLL objective.**
+* *Concatenation.* For D, rows that are equal within each block give the same zero latent term. The remaining loss is the learned-readout NLL, still a contextual observation model.
+
+Nothing in the objective opposes this collapse; only the training dynamics can avoid it (EMA lag, random initialisation, finite optimisation). This is the representational-collapse mechanism that the brief anticipated, and §7 of the brief makes it the primary diagnostic: within-class output utilisation, effective rank and row cosine of the point maps, and expert ablations.
+
+The fixed products are different. Their latent terms live in the expert spaces, so collapse there means the experts themselves losing context, and the observation term penalises that.
+
+### 10.3 Contextual coupling (stronger test)
+
+**Test.** Redistribute expert 2's belief *within* observation classes at random, keeping its class marginals fixed, then measure the relative change of $\partial L/\partial \log p_1$. Two variants: perturb the student prediction $p_2$, or perturb the teacher target $q_2$.
+
+| composition | student-side | teacher-side | why |
+|---|---|---|---|
+| unrestricted product | 0 | 0 | separable |
+| compatible product | 0 | 0 | coupling through $Z$ depends only on $p_2(o)$ |
+| B, C (generic) | > 0 | > 0 | $p^J(v)$ and $q^J(v)$ mix the experts' within-class distributions |
+| B, C collapsed | 0 | 0 | the output depends only on class marginals |
+| D (generic) | > 0 | > 0 | |
+| D collapsed within blocks | > 0 | 0 | the learned observation readout still sees within-class structure |
+
+All entries are verified to $10^{-12}$ in the tests. The same measurement is recorded on each trained model, on held-out transitions, together with the compatible-product reference on the same experts.
+
+### 10.4 Redundancy and equivalences
+
+* **B is not equivalent to D.**
+  * B is linear (arithmetic) pooling, a mixture.
+  * D is log-linear pooling: on point beliefs $(e_i,e_j)$ it gives $\propto \exp(W_{:i}+W_{:j}+c)$, a *product* of two per-clone distributions.
+  * They coincide only in degenerate cases: a single expert with point beliefs, $W_{:i}=\log P_k[i,\cdot]$.
+  * On point beliefs, D equals C with a rank-structured $W[(i,j),v]\propto u_i(v)w_j(v)$. On soft beliefs C averages over pairs, while D takes a geometric mean within each expert.
+  * Hence B, C and D are three distinct poolings (mixture, bilinear expectation, product of experts), and all three are kept.
+* **Collapsed C equals the `readout_product` NLL objective,** and identity C equals the compatible-product JEPA. These are the two existing controls, recovered as special cases.
+
+### 10.5 Many-to-one maps and indistinguishability
+
+All three compositions allow:
+* constant outputs within a class (10.2);
+* ignoring one expert entirely: in B, $P_2[i,\cdot]=r_{e(i)}$; in C, $W[(i,j),\cdot]=f(i)$; in D, $W_{:,2}=0;$
+* mapping different expert states to identical outputs.
+
+None of these is penalised. The ablation and point-map diagnostics measure whether they occur.
+
+### 10.6 Induced transition operator
+
+Write the linear state as $s$ and $b^J=s\,\Pi$. Two cases:
+* **B:** $s=[b_1,b_2]$, $\Pi=\tfrac12[P_1;P_2]$ and $D_a=\mathrm{blockdiag}(T_1[a],T_2[a])$.
+* **C:** $s$ is the compatibility-conditioned pair joint, and $D_a$ is the conditioned pair tensor, exact for point pairs.
+
+**Existence condition.** A fixed composed operator exists iff $D_a\Pi=\Pi A_a$ (lumpability). This is the brief's $W T_{\text{joint}}^{a\top}=A^{a\top}W$ written in row convention.
+* *Injective case.* If $\Pi$ has full row rank (B with pairs vocabulary: 56 inputs and 130 outputs), an exact operator always exists, $A_a=\Pi^+D_a\Pi$. It may have negative entries, so it need not be stochastic.
+* *Compressive case.* Otherwise (gt vocabulary, or C with $|V|<130$) an exact operator exists only if the map lumps exactly.
+
+**What we report:**
+* the least-squares $A_a$;
+* the relative residual $\|\Pi A_a-D_a\Pi\|/\|D_a\Pi\|$;
+* the negative mass;
+* the row-stochastic projection (**induced dynamics**), scored with the canonical evaluator.
+
+**Filtering caveat.** Two further differences from a true HMM filter:
+* In B, the composed sequence is still not an HMM filter: conditioning each expert separately keeps the mixture weights at $\tfrac12$, whereas Bayesian conditioning of the mixture would reweight them by $p_k(x)$.
+* In C, conditioning commutes with the product, so the composed sequence is $W$ applied to the exact filter of the joint HMM.
+
+D is nonlinear and has no induced operator.
+
+**For every arm we also report:**
+* **empirical dynamics** — a soft transition model of the composed beliefs, estimated on the separate calibration walks;
+* **propagated dynamics** — open-loop predictions made by propagating the expert beliefs and composing afterwards.
+
+The expert tensors and their raw Cartesian product are evaluated exactly as in Phases 3–4. No learned output CSCG is added.
+
+### 10.7 Results (level 23, N = 5000, seeds 0–2)
+
+Full findings are in `results/diagnostics/deep_cscg_composition_l23_v1/report_N5000/FINDINGS.md`, with tables in `results.md` in the same folder.
+
+* **Physical fidelity.** No learned composition improves physical fidelity. Composed-representation TV is 0.71–0.85, against 0.50–0.53 for the experts' own conditioned joint, 0.38 for the GT JEPA monolith and 0.30 for the matched JEPA monolith.
+* **Contextual coupling.** It is genuine (within-observation test: 0.1–1.1, against exactly 0 for the fixed products), but it does not produce complementary experts. No arm learns column dynamics.
+* **B (mixture).** The latent KL goes to about 0.01 nats. Pooling blurs context, leaving 0.04 information beyond the observation. The experts stay redundant row models.
+* **C (bilinear).** It matches the product-readout NLL and halves expert redundancy (0.17 against 0.35–0.39). The experts stay row models, and the composed state loses most of their information.
+* **D (concat).** The projection takes over observation prediction and the row abstraction. The experts lose their dynamics, output utilisation falls to 0.29–0.50, and open-loop prediction is at chance.
+* **Answers to the research questions.** Fixed composition is not the main cause of redundancy. Learnable composition introduces new collapse and information-loss routes, and the JEPA monolith beats every composed arm.

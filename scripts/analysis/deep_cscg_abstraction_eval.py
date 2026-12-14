@@ -78,6 +78,10 @@ def evaluate_case(args):
             model = dyn.build_model(arch, tensors, capacity, n_obs, seed)
         test_f, cal_f = dyn.filtered(model, test_walks), dyn.filtered(model, cal_walks)
         reps = representations(arch, model, tensors, test_f, cal_f)
+        if dyn.is_composed(arm):
+            row = json.loads((case_dir / "row.json").read_text())
+            _, creps, _ = dyn.composed_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks)
+            reps.update({k: (v["T"], v["test_b"], v["cal_b"]) for k, v in creps.items()})
         x_test = np.concatenate([w["x"] for w in test_walks]); pos_test = np.concatenate([w["pos"] for w in test_walks])
         tpos, cpos = [w["pos"] for w in test_walks], [w["pos"] for w in cal_walks]
         tinc, cinc = [w["inc"] for w in test_walks], [w["inc"] for w in cal_walks]
