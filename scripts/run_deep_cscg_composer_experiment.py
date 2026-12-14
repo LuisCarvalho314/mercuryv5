@@ -9,6 +9,11 @@ Observation-NLL counterparts (identical architecture, initialisation, data, wind
 next-observation NLL of the composer's raw-observation marginal; no teacher):
   nll_ccomp_obs1, nll_ccomp_obsK
   nll_ccomp_obsK_fixed  control: both experts replaced by observation-only beliefs (uniform over C_k(x_t))
+Cartesian-product continuous input (h = b1 (x) b2 on compatible pairs; bilinear evidence), same allocation:
+  {nll,jepa}_pcomp_obsK      sigma^2 = 0.5 (as the concatenation composer)
+  {nll,jepa}_pcomp_obsK_bw   sigma^2 = 0.0346, set before training so the initial within-class prototype LLR range
+                             matches the concatenation composer's (deep_cscg_product_bandwidth.py)
+  nll_pcomp_obsK[_bw]_fixed  observation-only control with the product geometry and bandwidth
 Monolith controls:
   {nll,jepa}_mono_ci   GT-sized monolith whose transition logits are initialised exactly like the composer's
                        (initial_logits([seed, 0])): the one-prototype composer is then the same model
@@ -46,10 +51,12 @@ from mercury_runs.infrastructure.paper_precision import (  # noqa: E402
 )
 
 COMPOSER = ["jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free", "nll_ccomp_obs1", "nll_ccomp_obsK",
-            "nll_ccomp_obsK_fixed"]
+            "nll_ccomp_obsK_fixed", "nll_pcomp_obsK", "jepa_pcomp_obsK", "nll_pcomp_obsK_bw", "jepa_pcomp_obsK_bw",
+            "nll_pcomp_obsK_fixed", "nll_pcomp_obsK_bw_fixed"]
 MONO = ["nll_mono_ci", "jepa_mono_ci", "nll_mono_pm", "jepa_mono_pm"]
 ARMS = COMPOSER + MONO
 LN2 = np.log(2.)
+SIGMA2_PRODUCT_MATCHED = 0.0346   # 0.5 x initial LLR-range ratio 0.0693 (results/diagnostics/deep_cscg_pcomposer_bandwidth)
 SIGMA2 = 0.5   # max squared distance in h-space is 4 (2 per expert simplex): log-evidence spans [-4, 0] nats
 
 
@@ -61,6 +68,9 @@ def composer_kwargs(name, capacity):
     gt = np.asarray(capacity["gt_clones"])
     half = np.ceil(gt / 2).astype(int)
     base = name.split("_", 1)[1].replace("_fixed", "")
+    if base.startswith("pcomp_obsK"):
+        return "gaussian_obs_prod", dict(clone_counts=gt.tolist(), proto_counts=half.tolist(),
+                                         sigma2=SIGMA2_PRODUCT_MATCHED if base.endswith("_bw") else SIGMA2)
     if base == "dcomposer":
         return "pair_product", {}
     if base == "ccomp_obs1":

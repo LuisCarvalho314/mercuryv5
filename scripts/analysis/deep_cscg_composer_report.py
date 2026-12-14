@@ -53,11 +53,53 @@ PAIRS = [("nll_ccomp_obsK", "nll_ccomp_obs1", "6 − 5 (contextual prototypes vs
          ("nll_ccomp_obs1", "nll_mono_ci", "5 − 1' (exact-equivalence check, NLL)"),
          ("jepa_ccomp_obs1", "jepa_mono_ci", "9 − 7' (exact-equivalence check, JEPA)"),
          ("product", "readout_product", "4 − 3 (discrete composer vs product readout)")]
+PRODUCT_ARMS = [("nll_mono_ci", "nllc", "NLL monolith GT (40), composer init"),
+                ("nll_mono_pm", "nllc", "NLL monolith matched to composer (56)"),
+                ("mono_matched", "nll", "NLL monolith matched to product (135)"),
+                ("readout_product", "nll", "NLL original product readout"),
+                ("product", "nll", "NLL fixed-product discrete composer"),
+                ("nll_ccomp_obs1", "nllc", "NLL composer, 1 proto/class (= monolith)"),
+                ("nll_ccomp_obsK", "nllc", "NLL composer, concatenated input"),
+                ("nll_pcomp_obsK", "pc", "NLL composer, product input, σ²=0.5"),
+                ("nll_pcomp_obsK_bw", "pc", "NLL composer, product input, σ²=0.0346"),
+                ("nll_ccomp_obsK_fixed", "nllc", "NLL composer, observation-only experts"),
+                ("nll_pcomp_obsK_fixed", "pc", "NLL product σ²=0.5, observation-only experts"),
+                ("nll_pcomp_obsK_bw_fixed", "pc", "NLL product σ²=0.0346, observation-only experts"),
+                ("jepa_mono_ci", "nllc", "JEPA monolith GT (40), composer init"),
+                ("jepa_mono_pm", "nllc", "JEPA monolith matched to composer (56)"),
+                ("jepa_mono_matched", "composition", "JEPA monolith matched (135)"),
+                ("jepa_compatible", "jepa", "JEPA fixed product (compatible)"),
+                ("jepa_unrestricted", "jepa", "JEPA fixed product (unrestricted)"),
+                ("jepa_ccomp_obs1", "composer", "JEPA composer, 1 proto/class (= monolith)"),
+                ("jepa_ccomp_obsK", "composer", "JEPA composer, concatenated input"),
+                ("jepa_pcomp_obsK", "pc", "JEPA composer, product input, σ²=0.5"),
+                ("jepa_pcomp_obsK_bw", "pc", "JEPA composer, product input, σ²=0.0346")]
+PRODUCT_PAIRS = [("nll_pcomp_obsK", "nll_ccomp_obsK", "NLL product σ²=0.5 − concatenation"),
+                 ("nll_pcomp_obsK_bw", "nll_ccomp_obsK", "NLL product σ²=0.0346 − concatenation"),
+                 ("jepa_pcomp_obsK", "jepa_ccomp_obsK", "JEPA product σ²=0.5 − concatenation"),
+                 ("jepa_pcomp_obsK_bw", "jepa_ccomp_obsK", "JEPA product σ²=0.0346 − concatenation"),
+                 ("nll_pcomp_obsK_bw", "nll_pcomp_obsK", "NLL matched − unmatched bandwidth"),
+                 ("jepa_pcomp_obsK_bw", "jepa_pcomp_obsK", "JEPA matched − unmatched bandwidth"),
+                 ("nll_pcomp_obsK", "nll_ccomp_obs1", "NLL product σ²=0.5 − monolith-equivalent"),
+                 ("nll_pcomp_obsK_bw", "nll_ccomp_obs1", "NLL product σ²=0.0346 − monolith-equivalent"),
+                 ("jepa_pcomp_obsK", "jepa_ccomp_obs1", "JEPA product σ²=0.5 − monolith-equivalent"),
+                 ("jepa_pcomp_obsK_bw", "jepa_ccomp_obs1", "JEPA product σ²=0.0346 − monolith-equivalent"),
+                 ("nll_pcomp_obsK", "nll_mono_pm", "NLL product σ²=0.5 − matched monolith (56)"),
+                 ("nll_pcomp_obsK_bw", "nll_mono_pm", "NLL product σ²=0.0346 − matched monolith (56)"),
+                 ("jepa_pcomp_obsK", "jepa_mono_pm", "JEPA product σ²=0.5 − matched monolith (56)"),
+                 ("jepa_pcomp_obsK_bw", "jepa_mono_pm", "JEPA product σ²=0.0346 − matched monolith (56)"),
+                 ("nll_pcomp_obsK", "nll_pcomp_obsK_fixed", "NLL product σ²=0.5 − its observation-only control"),
+                 ("nll_pcomp_obsK_bw", "nll_pcomp_obsK_bw_fixed", "NLL product σ²=0.0346 − its observation-only control"),
+                 ("nll_pcomp_obsK", "nll_ccomp_obsK_fixed", "NLL product σ²=0.5 − concat observation-only control"),
+                 ("nll_pcomp_obsK", "readout_product", "NLL product σ²=0.5 − original product readout"),
+                 ("nll_pcomp_obsK_bw", "readout_product", "NLL product σ²=0.0346 − original product readout"),
+                 ("nll_pcomp_obsK", "jepa_pcomp_obsK", "product σ²=0.5: NLL − JEPA"),
+                 ("nll_pcomp_obsK_bw", "jepa_pcomp_obsK_bw", "product σ²=0.0346: NLL − JEPA")]
 PAIR_METRICS = [("heldout_nll_bits", "held-out NLL"), ("top_canonical_action_tv", "top TV"),
                 ("top_canonical_nonself_tv", "non-self TV"), ("composer_cell_info_frac", "info"),
                 ("open8_top", "open h=8"), ("composer_context16_position_accuracy", "k=16 acc."),
                 ("expert1_tv", "expert 1 TV"), ("expert2_tv", "expert 2 TV")]
-LABEL = {a: l for a, _, l in ARMS + NLL_ARMS}
+LABEL = {a: l for a, _, l in ARMS + NLL_ARMS + PRODUCT_ARMS}
 CONTEXTS = jr.CONTEXTS
 
 
@@ -87,7 +129,8 @@ def main():
     for name in ("nll-run", "jepa-run", "composition-run", "composer-run", "dynamics", "abstractions", "output"):
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--composer-nll-run", type=Path, help="observation-NLL composer run (variant nll)")
-    p.add_argument("--variant", choices=("jepa", "nll"), default="jepa")
+    p.add_argument("--product-run", type=Path, help="product-input composer run (variant product)")
+    p.add_argument("--variant", choices=("jepa", "nll", "product"), default="jepa")
     p.add_argument("--steps", type=int, default=5000)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--level", type=int, default=23)
@@ -100,8 +143,9 @@ def main():
     walks, _, _ = dyn.load_walks(args.composer_run, args.level, km["eval_rand_prob"], km["evaluation_seed"], km["walks"],
                                  km["walk_length"], vocabulary)
     runs = dict(nll=args.nll_run, jepa=args.jepa_run, composition=args.composition_run, composer=args.composer_run,
-                nllc=args.composer_nll_run)
-    arms = NLL_ARMS if args.variant == "nll" else ARMS
+                nllc=args.composer_nll_run, pc=args.product_run)
+    arms = dict(jepa=ARMS, nll=NLL_ARMS, product=PRODUCT_ARMS)[args.variant]
+    pairs = PRODUCT_PAIRS if args.variant == "product" else PAIRS
     rows = []
     for arm, source, _ in arms:
         for seed in args.seeds:
@@ -208,12 +252,15 @@ def main():
                 else:
                     cells.append(", ".join(f"{k} {v}" for k, v in q[c].value_counts().items()))
             L.append(f"| {label} | " + " | ".join(cells) + " |")
-    if args.variant == "nll":
-        L[0] = f"# CSCG composer under observation NLL vs JEPA — level {args.level}, N = {args.steps}, seeds {args.seeds}\n"
+    if args.variant in ("nll", "product"):
+        L[0] = (f"# CSCG composer under observation NLL vs JEPA — level {args.level}, N = {args.steps}, seeds {args.seeds}\n"
+                if args.variant == "nll" else
+                f"# Continuous composer: Cartesian-product vs concatenated input — level {args.level}, N = {args.steps}, "
+                f"seeds {args.seeds}\n")
         L.append("\n## Paired comparisons (per seed: A − B; lower is better for NLL and TV)\n")
         L.append("| comparison | " + " | ".join(m[1] for m in PAIR_METRICS) + " |")
         L.append("|" + " --- |" * (1 + len(PAIR_METRICS)))
-        for a1, a2, label in PAIRS:
+        for a1, a2, label in pairs:
             q1 = df[df.arm == a1].set_index("seed"); q2 = df[df.arm == a2].set_index("seed")
             common = q1.index.intersection(q2.index)
             if not len(common):

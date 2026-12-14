@@ -17,7 +17,7 @@ GT = (3, 4, 2)
 
 def model(kind="gaussian_obs", protos=(2, 2, 1), seed=0, sigma2=0.5):
     kw = dict(sigma2=sigma2)
-    if kind == "gaussian_obs":
+    if kind in ("gaussian_obs", "gaussian_obs_prod"):
         kw.update(clone_counts=list(GT), proto_counts=list(protos))
     elif kind == "gaussian_free":
         kw.update(n_protos=5, n_clones=9)
@@ -178,7 +178,8 @@ def test_training_runs_and_teacher_ema(kind):
     for key, v in before.items():                              # the teacher tracks every composer parameter
         assert np.abs(teacher["composer"][key] - v.numpy()).max() > 1e-4
         if key == "mu":
-            np.testing.assert_allclose(teacher["composer"]["mu"][:, :m.composer.n1].sum(1), 1., atol=1e-12)
+            mu_t = teacher["composer"]["mu"]; n1 = m.composer.n1
+            np.testing.assert_allclose(mu_t.sum(1) if kind == "gaussian_obs_prod" else mu_t[:, :n1].sum(1), 1., atol=1e-12)
     np.testing.assert_allclose(teacher["composer"]["log_T"].sum(-1), 1., atol=1e-12)
 
 
@@ -245,7 +246,7 @@ def predictive(m, x, a):
     return torch.stack(out)
 
 
-@pytest.mark.parametrize("kind", ["gaussian_obs", "pair_product"])
+@pytest.mark.parametrize("kind", ["gaussian_obs", "pair_product", "gaussian_obs_prod"])
 def test_nll_is_marginal_of_predicted_composer_belief(kind):
     m = model(kind); rng = np.random.default_rng(3)
     x = rng.integers(N_OBS, size=15); a = rng.integers(A, size=14)
@@ -262,8 +263,9 @@ def test_nll_is_marginal_of_predicted_composer_belief(kind):
     np.testing.assert_allclose(float(loss), -r["log_p"].mean(), atol=1e-12)
 
 
-def test_nll_prediction_does_not_see_target():
-    m = model("gaussian_obs"); rng = np.random.default_rng(6)
+@pytest.mark.parametrize("kind", ["gaussian_obs", "gaussian_obs_prod"])
+def test_nll_prediction_does_not_see_target(kind):
+    m = model(kind); rng = np.random.default_rng(6)
     x = rng.integers(N_OBS, size=12); a = rng.integers(A, size=11)
     x2 = x.copy(); x2[6:] = (x2[6:] + 1) % N_OBS                 # change x_6 onwards
     with torch.no_grad():
@@ -320,7 +322,7 @@ def test_pair_product_composer_equals_deep_cscg_product_under_nll():
     torch.testing.assert_close(loss_c, total / X.shape[0] / Aa.shape[1], rtol=0, atol=1e-10)
 
 
-@pytest.mark.parametrize("kind", ["gaussian_obs", "pair_product"])
+@pytest.mark.parametrize("kind", ["gaussian_obs", "pair_product", "gaussian_obs_prod"])
 def test_nll_gradients_reach_every_component(kind):
     m = model(kind); X, Aa = window(m)
     nll_loss(m, X, Aa).backward()
@@ -374,3 +376,55 @@ def test_evidence_diagnostics():
     assert d1["evidence_shift_tv"] < 1e-12 and d1["evidence_only_tv"] < 1e-12 and "llr_range_nats" not in d1
     dk = cp.evidence_diagnostics(model("gaussian_obs", protos=(2, 2, 1)), walks)
     assert dk["evidence_shift_tv"] > 1e-4 and dk["llr_range_nats"] > 0 and 0 <= dk["prior_shift_tv"] <= 1
+
+
+# --------------------------------------------------------------------------- Cartesian-product continuous input
+def test_product_input_is_full_cartesian_product_on_compatible_pairs():
+    m = model("gaussian_obs_prod"); comp = m.composer
+    x = torch.tensor([0, 1, 2, 2, 1])
+    lb = expert_beliefs(m, x, seed=3)
+    h = comp.features(*lb).detach()
+    b1, b2 = lb[0].exp(), lb[1].exp()
+    full = (b1[:, :, None] * b2[:, None, :])                            # [B, N1, N2]
+    pairs = comp.pairs.numpy()
+    np.testing.assert_allclose(h.numpy(), full[:, pairs[:, 0], pairs[:, 1]].numpy(), atol=1e-14)
+    np.testing.assert_allclose(h.sum(-1).numpy(), 1., atol=1e-12)     # no mass lost on incompatible pairs
+    keep = np.zeros(full.shape[1:], bool); keep[pairs[:, 0], pairs[:, 1]] = True
+    assert float(full[:, ~keep].abs().max()) == 0.                     # incompatible pairs carry exactly zero mass
+    o1, o2 = comp.obs1.numpy(), comp.obs2.numpy()
+    assert np.all(o1[pairs[:, 0]] == o2[pairs[:, 1]])
+    assert len(pairs) == sum(int((o1 == o).sum()) * int((o2 == o).sum()) for o in range(N_OBS))
+
+
+def test_product_evidence_is_bilinear_in_expert_beliefs():
+    m = model("gaussian_obs_prod"); comp = m.composer; params = comp.params(); mu = params["mu"]
+    x = torch.tensor([1, 2, 0]); lb = expert_beliefs(m, x, seed=4)
+    b1, b2 = lb[0].exp(), lb[1].exp()
+    pairs = comp.pairs
+    W = torch.zeros(comp.P, comp.n1, comp.n2, dtype=mu.dtype)
+    W[:, pairs[:, 0], pairs[:, 1]] = mu                                 # reshaped prototype
+    bil = torch.einsum("bi,mij,bj->bm", b1, W, b2)
+    torch.testing.assert_close(comp.features(*lb) @ mu.T, bil)
+    h = comp.features(*lb)
+    lhs = comp.log_proto_evidence(*lb, mu)
+    rhs = bil / comp.sigma2 - (mu ** 2).sum(-1) / (2 * comp.sigma2) - (h ** 2).sum(-1, keepdim=True) / (2 * comp.sigma2)
+    torch.testing.assert_close(lhs, rhs)
+    # prototypes: probability vectors on the compatible pairs of their own class
+    np.testing.assert_allclose(mu.sum(-1).detach().numpy(), 1., atol=1e-12)
+    pair_obs = comp.obs1[pairs[:, 0]]
+    assert float(mu[comp.proto_obs[:, None] != pair_obs[None]].max()) < 1e-12
+
+
+def test_product_contextual_coupling_and_one_prototype_reduction():
+    for protos, positive in (((2, 2, 1), True), ((1, 1, 1), False)):
+        m = model("gaussian_obs_prod", protos=protos); X, Aa = window(m, B=4, T=14)
+        lb = [expert_beliefs(m, X[b], seed=20 + b) for b in range(4)]
+        H1 = torch.stack([l[0] for l in lb]); H2 = torch.stack([l[1] for l in lb])
+        comp = m.composer; params = comp.params()
+        c0 = comp.init(H1[:, 0], H2[:, 0], X[:, 0], params)
+        dep, norm = cp.contextual_dependence(comp, params, H1, H2, X, Aa, None, c0, m.experts[1].clone_obs, objective="nll")
+        assert (dep > 1e-3) if positive else (dep == 0. and norm < 1e-12)
+    # one prototype per class: identical predictions to the concatenation composer (both equal the monolith)
+    a, b = model("gaussian_obs_prod", protos=(1, 1, 1)), model("gaussian_obs", protos=(1, 1, 1))
+    X, Aa = window(a, B=2, T=10)
+    torch.testing.assert_close(nll_loss(a, X, Aa), nll_loss(b, X, Aa), rtol=0, atol=1e-12)

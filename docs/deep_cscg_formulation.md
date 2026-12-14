@@ -451,3 +451,33 @@ Full findings are in `results/diagnostics/deep_cscg_composer_nll_l23_v1/report_N
 * **Experts stay near-random under NLL:** expert TV 0.92–0.97, no abstraction identified.
 * **NLL strengthens evidence use but not usefulness.** Evidence moves the composer about 5 times more than under JEPA, and lesions cost 0.09 bits, but the dynamics are unchanged under lesions.
 * **Conclusion.** The failure persists under externally grounded prediction, which points to how responsibility is allocated across layers in the architecture rather than to the objective.
+
+## 13. Continuous composer with Cartesian-product input
+
+The composer kind `gaussian_obs_prod` replaces the concatenated input with $h_t=b^{(1)}_t\otimes b^{(2)}_t$; everything else is the §11/§12 composer.
+
+### 13.1 Mathematical points
+
+* **Compatible pairs only.** Both experts' filtered beliefs are supported on clones of the current observation class, so the product is supported on $C_1(x_t)\times C_2(x_t)$. Storing the compatible pairs (130 at level 23) is therefore the full product, with no approximation (tested).
+* **Bilinear evidence.** Expanding $\|h-\mu_m\|^2$:
+  $$\log\ell_t(m) = \frac{b^{(1)\top}W_m b^{(2)}}{\sigma^2} - \frac{\|\mu_m\|^2}{2\sigma^2} - \frac{\|b^{(1)}\|^2\|b^{(2)}\|^2}{2\sigma^2},\qquad W_m[i,j]=\mu_m(i,j).$$
+  The last term is shared by all prototypes and cancels. The evidence is bilinear in the two experts' beliefs, which the concatenated composer cannot express (there it is additive, §11.1). The product contains no information beyond $(b^{(1)}, b^{(2)})$.
+* **Prototype parameterisation.** Each prototype is a probability vector over the compatible pairs of its class (a softmax over that block). Like $h$, it is a distribution over clone pairs. It is not constrained to be a product of marginals, so $W_m$ can be any non-negative matrix with unit sum on the class block.
+* **Weaker evidence at the same σ².**
+  * Product beliefs have smaller norms ($\|h\|=\|b^{(1)}\|\,\|b^{(2)}\|$) and smaller within-class distances.
+  * At initialisation, at level 23 with σ² = 0.5, the within-class prototype LLR range is 0.069 times that of the concatenated composer, and the experts' gradients are 5–7 times smaller.
+  * The matched arm sets σ² = 0.0346 from these statistics alone.
+* **One prototype per class still reduces exactly to the monolith** (tested).
+
+### 13.2 Results (level 23, N = 5000, seeds 0–2)
+
+Full findings are in `results/diagnostics/deep_cscg_pcomposer_l23_v1/report_N5000/FINDINGS.md`.
+
+* **Product against concatenation.** At σ² = 0.5, product input beats concatenation on every seed under both objectives: action TV 0.568 against 0.698 (NLL objective), and 0.607 against 0.712 (JEPA objective).
+* **The gain isn't expert context.**
+  * An observation-only control with the same product geometry and σ² is as good or better (TV 0.527).
+  * The composer remains worse than the monolith-equivalent control (0.488) and the 56-clone monolith (0.465) on every seed.
+* **The experts stay near-random:** TV 0.91, no abstraction identified.
+* **Matched bandwidth (σ² = 0.0346) makes the composer depend strongly on the experts and degrades it:** action TV 0.82, worse than its own observation-only control.
+* **Full-stack open loop** nearly matches composer-only at σ² = 0.5, but never exceeds it.
+* **Conclusion.** Additive evidence is not the cause of the failure.

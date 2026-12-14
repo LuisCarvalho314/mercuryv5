@@ -9,6 +9,10 @@ Composer kinds
                  expert clones of the prototype's class (the support of every filtered expert belief there).
   gaussian_free  continuous CSCG, unconstrained: prototypes are full-simplex blocks, no raw-observation
                  association, no mask (no raw-observation semantics; no raw observation NLL).
+  gaussian_obs_prod  as gaussian_obs, but the continuous observation is the Cartesian product h = b1 (x) b2, stored on
+                 the emission-compatible clone pairs (incompatible pairs have exactly zero filtered mass, so this is
+                 the full product). Each prototype is a probability vector over the compatible pairs of its class.
+                 mu_m . h = b1^T W_m b2 with W_m[i, j] = mu_m(i, j): bilinear evidence.
   pair_product   discrete composer over fixed-product experts (the Deep-CSCG 'product' output layer):
                  one clone per compatible pair, evidence b1(i) b2(j), raw mask.
 
@@ -43,7 +47,7 @@ from .deep_cscg import DeepCSCG, Layer, NumericalInstabilityError, compatible_pa
 from .deep_cscg_jepa import JepaConfig, effective_clones, filter_step, init_beliefs, teacher_smooth
 from .torch_gradient import NEG_INF
 
-KINDS = ("gaussian_obs", "gaussian_free", "pair_product")
+KINDS = ("gaussian_obs", "gaussian_free", "pair_product", "gaussian_obs_prod")
 
 
 def round_robin(counts_clones, counts_protos):
@@ -73,7 +77,7 @@ class Composer(torch.nn.Module):
             clone_obs = obs1[pairs[:, 0]]
             clone_proto = np.arange(len(pairs))
             proto_obs = clone_obs.copy()
-        elif kind == "gaussian_obs":
+        elif kind in ("gaussian_obs", "gaussian_obs_prod"):
             clone_counts, proto_counts = np.asarray(clone_counts), np.asarray(proto_counts)
             clone_obs = np.repeat(np.arange(n_obs), clone_counts)
             proto_obs = np.repeat(np.arange(n_obs), proto_counts)
@@ -89,7 +93,14 @@ class Composer(torch.nn.Module):
         mask = np.where((clone_obs[None] == np.arange(n_obs)[:, None]) | (clone_obs[None] < 0), 0., NEG_INF)
         self.register_buffer("obs_mask", torch.as_tensor(mask))                 # [n_obs, K]
         self.W = torch.nn.Parameter(torch.as_tensor(initial_logits([seed, 0], n_actions, self.K, pseudocount)))
-        if kind != "pair_product":
+        if kind == "gaussian_obs_prod":
+            pairs = compatible_pairs(obs1, obs2)
+            self.register_buffer("pairs", torch.as_tensor(pairs))
+            pair_obs = obs1[pairs[:, 0]]
+            self.register_buffer("mask_mu", torch.as_tensor(np.where(proto_obs[:, None] == pair_obs[None], 0., NEG_INF)))
+            self.theta = torch.nn.Parameter(torch.as_tensor(
+                np.log(np.random.RandomState([seed, 4]).rand(self.P, len(pairs)) + pseudocount)))
+        elif kind != "pair_product":
             def block_mask(obs):
                 if kind == "gaussian_free":
                     return np.zeros((self.P, len(obs)))
@@ -109,6 +120,8 @@ class Composer(torch.nn.Module):
     def mu(self):
         """Prototype means [P, n1 + n2]: each expert block a probability vector on its admissible clones."""
         z = self.theta + self.mask_mu
+        if self.kind == "gaussian_obs_prod":
+            return torch.softmax(z, -1)
         return torch.cat([torch.softmax(z[:, :self.n1], -1), torch.softmax(z[:, self.n1:], -1)], dim=1)
 
     def params(self):
@@ -132,9 +145,15 @@ class Composer(torch.nn.Module):
         return dict(composer_transition=transition, composer_emission=emission)
 
     # ------------------------------------------------------------------ inference
+    def features(self, lb1, lb2):
+        """The continuous composer observation h: concatenation, or the product on compatible pairs."""
+        if self.kind == "gaussian_obs_prod":
+            return (lb1[:, self.pairs[:, 0]] + lb2[:, self.pairs[:, 1]]).exp()
+        return torch.cat([lb1.exp(), lb2.exp()], dim=-1)
+
     def log_proto_evidence(self, lb1, lb2, mu):
         """Per prototype log N(h; mu_m, s2 I) up to the shared constant: [B, P]."""
-        h = torch.cat([lb1.exp(), lb2.exp()], dim=-1)
+        h = self.features(lb1, lb2)
         d2 = ((h[:, None, :] - mu[None]) ** 2).sum(-1)
         return -d2 / (2 * self.sigma2)
 

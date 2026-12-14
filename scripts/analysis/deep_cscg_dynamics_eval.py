@@ -84,10 +84,13 @@ ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_c
          "jepa_mono_matched": "mono_matched",
          **{f"jepa_{c}_{v}": "readout_product" for c in ("mix", "bilinear", "concat") for v in ("gt", "pairs")},
          **{a: "readout_product" for a in ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free",
-                                           "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed")},
+                                           "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed",
+                                           "nll_pcomp_obsK", "jepa_pcomp_obsK", "nll_pcomp_obsK_bw", "jepa_pcomp_obsK_bw",
+                                           "nll_pcomp_obsK_fixed", "nll_pcomp_obsK_bw_fixed")},
          "nll_mono_ci": "mono_gt", "jepa_mono_ci": "mono_gt", "nll_mono_pm": "mono_pm", "jepa_mono_pm": "mono_pm"}
 COMPOSER_ARMS = ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free",
-                 "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed")
+                 "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed", "nll_pcomp_obsK", "jepa_pcomp_obsK",
+                 "nll_pcomp_obsK_bw", "jepa_pcomp_obsK_bw", "nll_pcomp_obsK_fixed", "nll_pcomp_obsK_bw_fixed")
 
 
 def load_composer(case_dir, row, model, capacity, n_obs, seed):
