@@ -1,0 +1,9 @@
+{
+  "concat_gated": 0.03,
+  "concat_uniform": 0.03,
+  "mono_gt": 0.03,
+  "mono_matched": 0.03,
+  "product": 0.03,
+  "readout_linear": 0.01,
+  "readout_product": 0.03
+}
