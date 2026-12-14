@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import run_deep_cscg_experiment as runner  # noqa: E402
 from mercury_runs.algorithms.cscg import deep_cscg as dc  # noqa: E402
+from mercury_runs.algorithms.cscg import deep_cscg_composer as cp  # noqa: E402
 from mercury_runs.algorithms.cscg import deep_cscg_composition as cc  # noqa: E402
 from mercury_runs.algorithms.cscg import deep_cscg_dynamics as dd  # noqa: E402
 from mercury_runs.algorithms.cscg.prepare import map_to_indices, to_indices  # noqa: E402
@@ -81,7 +82,71 @@ def load_walks(study_root, level, rand_prob, evaluation_seed, n_walks, length, v
 # Arms trained by other runners, evaluated as the architecture they share (same tensors, same filtering).
 ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_compatible": "readout_product",
          "jepa_mono_matched": "mono_matched",
-         **{f"jepa_{c}_{v}": "readout_product" for c in ("mix", "bilinear", "concat") for v in ("gt", "pairs")}}
+         **{f"jepa_{c}_{v}": "readout_product" for c in ("mix", "bilinear", "concat") for v in ("gt", "pairs")},
+         **{a: "readout_product" for a in ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free")}}
+COMPOSER_ARMS = ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free")
+
+
+def load_composer(case_dir, row, model, capacity, n_obs, seed):
+    cm = cp.ComposerModel(n_obs, 4, seed, capacity["expert_clones"], row["composer_kind"], **row["composer_kwargs"])
+    with torch.no_grad():
+        for k, e in enumerate(cm.experts):
+            e.W.copy_(model.experts[k].W)
+    cm.composer.load_state_dict(torch.load(case_dir / "composer.pt"))
+    return cm
+
+
+def composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks, gt, protocol):
+    """The composer's own latent space (explicit transition tensor) and collapse / dependence diagnostics."""
+    cm = load_composer(case_dir, row, model, capacity, n_obs, seed)
+    comp = cm.composer
+    T = comp.log_T().exp().detach().numpy()
+    tw = [cp.composer_walk(cm, w["x"], w["a"]) for w in test_walks]
+    cw = [cp.composer_walk(cm, w["x"], w["a"]) for w in cal_walks]
+    reps = {"composer": dict(T=T, test_b=[r["filtered"] for r in tw], cal_b=[r["filtered"] for r in cw])}
+    extra = {}
+    x_test = np.concatenate([w["x"] for w in test_walks]); pos_test = np.concatenate([w["pos"] for w in test_walks])
+    h_cell = runner.conditional_entropy(pos_test, x_test)
+    b = np.concatenate([r["filtered"] for r in tw])
+    cobs = comp.clone_obs.numpy()
+    extra["composer_cell_info_frac"] = runner.fraction(runner.conditional_mi(b, pos_test, x_test), h_cell)
+    extra["composer_within_class_utilisation"] = cp.within_class_utilisation(np.where(cobs < 0, 0, cobs), b.sum(0))
+    extra["composer_occupied_states"] = int(len(np.unique(b.argmax(1))))
+    extra["composer_states"] = int(comp.K)
+    extra["composer_belief_entropy_bits"] = float(entropy_bits(b).mean())
+    extra["composer_transition_row_entropy_bits"] = float(-(T * np.log(np.clip(T, 1e-300, None))).sum(-1).mean() / LN2)
+    # raw observation identity recoverable from the composer state (unconstrained arm: not built in)
+    extra["composer_obs_info_frac"] = runner.fraction(runner.conditional_mi(b, x_test, np.zeros_like(x_test)),
+                                                      runner.conditional_entropy(x_test, np.zeros_like(x_test)))
+    if tw[0]["log_p"] is not None:
+        extra["composer_nll_bits"] = float(-np.concatenate([r["log_p"] for r in tw]).mean() / LN2)
+    if comp.continuous:
+        P = np.zeros((len(b), comp.P)); np.add.at(P.T, comp.clone_proto.numpy(), b.T)
+        occ = P.sum(0); pp = occ[occ > 0] / occ.sum()
+        extra["prototype_effective_count"] = float(np.exp(-(pp * np.log(pp)).sum()))
+        extra["prototype_count"] = int(comp.P)
+        extra["prototype_assignment_entropy_bits"] = float(entropy_bits(P).mean())
+        extra["prototype_cell_info_frac"] = runner.fraction(runner.conditional_mi(P, pos_test, x_test), h_cell)
+        pobs = comp.proto_obs.numpy()
+        if (pobs >= 0).all():
+            extra["prototype_within_class_utilisation"] = cp.within_class_utilisation(pobs, occ)
+        extra.update(cp.prototype_statistics(comp))
+    hard = canonical_hard_map([r["filtered"].argmax(1) for r in tw], [w["pos"] for w in test_walks], comp.K, int(np.sum(capacity["gt_clones"])))
+    for name, lesion in (("lesion1", (0,)), ("lesion2", (1,)), ("lesion_both", (0, 1))):
+        lw = [cp.composer_walk(cm, w["x"], w["a"], lesion=lesion) for w in test_walks]
+        lb = np.concatenate([r["filtered"] for r in lw])
+        extra[f"{name}_composer_tv"] = float(0.5 * np.abs(lb - b).sum(1).mean())
+        extra[f"{name}_composer_cell_info_frac"] = runner.fraction(runner.conditional_mi(lb, pos_test, x_test), h_cell)
+        if lw[0]["log_p"] is not None:
+            extra[f"{name}_composer_nll_bits"] = float(-np.concatenate([r["log_p"] for r in lw]).mean() / LN2)
+        can = runner.canonical(T, [r["filtered"].argmax(1) for r in lw], [w["pos"] for w in test_walks],
+                               [w["inc"] for w in test_walks], gt, protocol)
+        extra[f"{name}_composer_canonical_action_tv"] = can.get("action_tv")
+        dec = (lb @ hard).argmax(1); mapped = (lb @ hard).sum(1) > 0
+        extra[f"{name}_composer_position_accuracy"] = float(((dec == pos_test) & mapped).mean())
+    dec = (b @ hard).argmax(1)
+    extra["composer_position_accuracy"] = float(((dec == pos_test) & ((b @ hard).sum(1) > 0)).mean())
+    return cm, reps, extra
 
 
 def is_composed(arm):
@@ -416,7 +481,11 @@ def evaluate_case(args):
             result.update(joint_raw_nll_bits=float(-(e1 + e2).mean() / LN2),
                           joint_cond_nll_bits=float(-np.concatenate(poe).mean() / LN2),
                           expert1_nll_bits=float(-e1.mean() / LN2), expert2_nll_bits=float(-e2.mean() / LN2))
-        cmodel = None
+        cmodel = kmodel = None
+        if arm in COMPOSER_ARMS:
+            kmodel, kreps, kextra = composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks,
+                                                             cal_walks, gt, protocol)
+            reps.update(kreps); result.update(kextra)
         if is_composed(arm):
             cmodel, creps, cextra = composed_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks)
             reps.update(creps); result.update(cextra)
@@ -497,6 +566,16 @@ def evaluate_case(args):
             acts = np.stack([test_walks[i]["a"][t:t + h] for i, t in idx])
             true_pos = np.array([test_walks[i]["pos"][t + h] for i, t in idx])
             true_x = np.array([test_walks[i]["x"][t + h] for i, t in idx])
+            if kmodel is not None:      # full stack: experts propagate, their predictions feed the composer
+                bc = np.stack([reps["composer"]["test_b"][i][t] for i, t in idx])
+                b1 = np.stack([test_f[i]["expert_beliefs"][0][t] for i, t in idx])
+                b2 = np.stack([test_f[i]["expert_beliefs"][1][t] for i, t in idx])
+                bf = cp.full_stack_open_loop(kmodel, bc, b1, b2, acts)
+                scores = position_scores(bf @ hard_maps["composer"], true_pos, positions)
+                result.update({f"open{h}_composer_fullstack_{k}": v for k, v in scores.items()})
+                if kmodel.composer.kind != "gaussian_free":
+                    o = np.stack([np.bincount(kmodel.composer.clone_obs.numpy(), weights=v, minlength=n_obs) for v in bf])
+                    result[f"open{h}_composer_fullstack_obs_nll_bits"] = float(-np.log(np.clip(o[np.arange(len(o)), true_x], 1e-300, None)).mean() / LN2)
             if cmodel is not None:      # propagate the experts, compose afterwards (no composed operator needed)
                 b1 = np.stack([test_f[i]["expert_beliefs"][0][t] for i, t in idx])
                 b2 = np.stack([test_f[i]["expert_beliefs"][1][t] for i, t in idx])
@@ -544,6 +623,9 @@ def evaluate_case(args):
                     bh = open_loop(b0, acts, T_use, h)
                     pos_sets = dict(canonical=bh @ hard_maps[name], calibsoft=bh @ soft_maps[name])
                     ent = entropy_bits(bh / bh.sum(1, keepdims=True))
+                    if name == "composer" and kmodel.composer.kind != "gaussian_free":
+                        o = np.stack([np.bincount(kmodel.composer.clone_obs.numpy(), weights=v, minlength=n_obs) for v in bh])
+                        result[f"open{h}_composer_obs_nll_bits"] = float(-np.log(np.clip(o[np.arange(len(o)), true_x], 1e-300, None)).mean() / LN2)
                     if name in ("mono", "output"):
                         o = np.stack([np.bincount(model.output.clone_obs.numpy(), weights=v, minlength=n_obs) for v in bh])
                         result[f"open{h}_{name}_obs_nll_bits"] = float(-np.log(o[np.arange(len(o)), true_x]).mean() / LN2)

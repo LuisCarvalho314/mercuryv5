@@ -56,6 +56,12 @@ def representations(arm, model, tensors, test_f, cal_f):
     return reps
 
 
+def dyn_gt_protocol(run, level, manifest, vocabulary):
+    _, gt, protocol = dyn.load_walks(run, level, manifest["eval_rand_prob"], manifest["evaluation_seed"], manifest["walks"],
+                                     manifest["walk_length"], vocabulary)
+    return gt, protocol
+
+
 def evaluate_case(args):
     (run, out, cache, level, seed, steps, arm, capacity, n_obs, vocabulary, positions, library, refs, null,
      test_walks, cal_walks, manifest) = args
@@ -78,6 +84,11 @@ def evaluate_case(args):
             model = dyn.build_model(arch, tensors, capacity, n_obs, seed)
         test_f, cal_f = dyn.filtered(model, test_walks), dyn.filtered(model, cal_walks)
         reps = representations(arch, model, tensors, test_f, cal_f)
+        if arm in dyn.COMPOSER_ARMS:
+            row = json.loads((case_dir / "row.json").read_text())
+            _, kreps, _ = dyn.composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks,
+                                                       *dyn_gt_protocol(run, level, manifest, vocabulary))
+            reps.update({k: (v["T"], v["test_b"], v["cal_b"]) for k, v in kreps.items()})
         if dyn.is_composed(arm):
             row = json.loads((case_dir / "row.json").read_text())
             _, creps, _ = dyn.composed_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks)

@@ -334,3 +334,69 @@ Full findings are in `results/diagnostics/deep_cscg_composition_l23_v1/report_N5
 * **C (bilinear).** It matches the product-readout NLL and halves expert redundancy (0.17 against 0.35–0.39). The experts stay row models, and the composed state loses most of their information.
 * **D (concat).** The projection takes over observation prediction and the row abstraction. The experts lose their dynamics, output utilisation falls to 0.29–0.50, and open-loop prediction is at chance.
 * **Answers to the research questions.** Fixed composition is not the main cause of redundancy. Learnable composition introduces new collapse and information-loss routes, and the JEPA monolith beats every composed arm.
+
+## 11. CSCG composer (recursive contextualisation)
+
+Implementation: `src/mercury_runs/algorithms/cscg/deep_cscg_composer.py`. Tests: `tests/src/mercury_runs/test_deep_cscg_composer.py` (20). Runner: `scripts/run_deep_cscg_composer_experiment.py`.
+
+No continuous-CSCG implementation existed in the repository. This section implements the brief's formulation, $z\to y\to h$ with a fixed clone-to-prototype map, on the grad-CSCG layer conventions:
+
+* **Composer input.** It sees $h_t=[b^{(1)}_t;b^{(2)}_t]$, the experts' *filtered* beliefs, which incorporate $x_{\le t}$.
+* **Filtering.** $b^c_t=\mathrm{Norm}[T_c[a_{t-1}]^\top b^c_{t-1}\odot \ell_t(e_c(\cdot))\odot M_t]$.
+* **Student prediction.** $p_{t+1}=T_c[a_t]^\top b^c_t$, computed before $x_{t+1}$ or $h_{t+1}$ is seen.
+* **Teacher.** The teacher composer runs forward-backward over the window plus 39 lookahead steps. Its evidence comes from the teacher experts' filtered beliefs: filtered, not smoothed, to avoid counting the same observations twice.
+* **EMA.** One EMA covers all parameters: experts' and composer's $T$ as probabilities, prototype means as probabilities, so the EMA stays on the simplex.
+
+| arm | kind | clones | prototypes (level 23) | evidence | raw mask |
+|---|---|---|---|---|---|
+| 6 | pair_product | 130 (one per compatible pair) | — | $b_1(i)\,b_2(j)$ | yes |
+| 7 | gaussian_obs | 40 (GT allocation) | 9 (one per class) | Gaussian | yes |
+| 8 | gaussian_obs | 40 | 23 $=\sum\lceil \mathrm{GT}/2\rceil$, about 2 clones per prototype in every aliased class, round-robin | Gaussian | yes |
+| 9 | gaussian_free | 40 | 23, round-robin, no class | Gaussian | no |
+
+* **Prototype parameterisation.** In the raw-anchored arms, each prototype mean is two softmax blocks restricted to the expert clones of the prototype's class. That restriction is the support of every filtered expert belief in the class. In the unconstrained arm, each block is a softmax over the full simplex.
+* **Bandwidth.** $\sigma^2=0.5$, fixed. The squared distance between points in $h$-space is at most 4, so the log-evidence spans $[-4,0]$ nats.
+* **Initialisation.** Composer transitions use the experts' initial-logit distribution. Prototype logits are random. No ground-truth cell, row or column information is used. Arm 8's prototype allocation uses the GT cell counts per class, the same oracle that sizes the GT monolith.
+
+### 11.1 Mathematical assessment
+
+1. **Gaussian evidence is a tied log-linear map.**
+   * It decomposes as $-\|h-\mu_m\|^2/2\sigma^2 = (\mu_{m1}\!\cdot b_1+\mu_{m2}\!\cdot b_2)/\sigma^2-\|\mu_m\|^2/2\sigma^2-\|h\|^2/2\sigma^2$, and the last term cancels in normalisation (tested).
+   * Per step, the evidence is therefore $\exp(W h+c)$ with rows $W_m=\mu_m/\sigma^2$ confined to the belief simplices and the bias tied to the norm, shared by all clones of a prototype.
+   * It is a product of per-expert factors $\exp(\mu_{m1}\cdot b_1/\sigma^2)\exp(\mu_{m2}\cdot b_2/\sigma^2)$: the same log-linear pooling family as §10's concatenation arm.
+   * With a uniform prior and a single step, the composer *is* a constrained concatenation projection. Any difference from §10 must come from the recurrent prior, prototype tying and the mask, not from the Gaussian form.
+2. **The objective is not separable across experts.**
+   * The composer posterior normalises over the product of both experts' factors and then propagates through $T_c$, so $\partial L/\partial b_1$ depends on $b_2$.
+   * The within-class perturbation test of §10.3 gives a coupling greater than 0 for arms 6, 8 and 9 (tested).
+3. **With one prototype per class, the composer is exactly a monolith.**
+   * All clones of the observed class receive identical evidence, so after the mask the posterior is independent of $h$.
+   * The composer reduces *exactly* to a 40-clone CSCG on raw observations (tested against `filter_walk`).
+   * The experts and prototypes receive **zero gradient** (tested).
+   * Arm 7 is therefore a JEPA monolith with untrained experts attached. It is the deterministic-emission control.
+4. **Prototype tying.** Clones sharing a prototype receive identical evidence and are distinguished only by the transition prior, which is the CSCG principle. With $m(o)$ prototypes per class, continuous evidence can split a class into at most $m(o)$ groups at each step; recurrence must do the rest.
+5. **Degenerate solutions.**
+   * *Arm 8.* Prototypes of a class that coincide make arm 8 collapse to arm 7: a raw-observation CSCG that ignores the experts. This is *not* a zero-loss state, because the latent and raw-observation terms remain. It is the "composer does all the inference" route, and it removes the gradient to the experts.
+   * *Arm 9.* Constant evidence gives a teacher posterior equal to the student's predictive, so KL = 0. **Global collapse is a zero-loss minimiser.**
+   * *Arm 6.* Evidence is the experts' own beliefs, so it cannot be ignored, but the composer can learn a near-identity $T_c$ that copies the expert product.
+6. **The composer can become independent of its inputs.** This happens in arms 7–9 whenever prototypes coincide within a class (7, 8) or globally (9).
+7. **Implicit observation terms.**
+   * *Arms 6–8.* $q$ is supported on $C_c(x_{t+1})$, so $\mathrm{KL}=\mathrm{KL}(q\|p(\cdot|x))-\log p^c(x_{t+1})$, where $p^c(x)=\sum_{k:o_c(k)=x}p(k)$ is the composer's own raw-observation predictive. A composer NLL is therefore defined.
+   * *Arm 9.* No raw-observation term and no raw NLL. The loss is a plain KL between distributions over unanchored clones.
+8. **Where the experts' gradient comes from.** It flows only through the composer evidence in arms 6–9. No term asks an expert to predict anything itself. Its transition matrix is shaped only insofar as its *filtered* beliefs, which depend on $T_k$ through filtering, help the composer.
+
+### 11.2 Results (level 23, N = 5000, seeds 0–2)
+
+Full findings are in `results/diagnostics/deep_cscg_composer_l23_v1/report_N5000/FINDINGS.md`.
+
+* **Top transition TV.** No composer arm beats the JEPA monoliths (0.384 GT, 0.296 matched):
+  * arm 7: 0.435;
+  * arm 9: 0.577;
+  * arm 8: 0.712;
+  * arm 6: 0.741.
+* **Arm 7 is exactly a monolith.** It behaves as derived, with zero gradient to the experts.
+* **Arm 8 is worse than arm 7 on every metric.** Its experts receive about 5 times less gradient than under the fixed products and stay near-random (transition-row entropy 3.5 bits; TV 0.94; no abstraction identified).
+* **The composer does all the inference.** Lesioning both experts changes its beliefs by only 0.00–0.16 TV and costs 0.00–0.05 information.
+* **Arm 9 shows prototype collapse** (3.7 indistinguishable pairs on average).
+* **Open-loop variants.** Full-stack open loop is worse than composer-only.
+* **No column dynamics in any arm.**
+* **Untested factor.** The evidence bandwidth (σ² = 0.5, fixed) is the main untested factor limiting credit to the experts.
