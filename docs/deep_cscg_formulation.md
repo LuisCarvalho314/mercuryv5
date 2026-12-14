@@ -1,6 +1,6 @@
 # Deep-CSCG: composing differentiable CSCGs — assessment and plan
 
-* **Status:** pre-implementation design review. No code yet.
+* **Status:** implemented (Section 9 lists implementation notes and level-22 smoke results). Sections 0–8 are the original review, with Sections 3.4–3.5 corrected.
 * **Date:** 2026-12-14
 * **Branch:** `deep-cscg-plan`, based on `jepa-10seed-p08` because grad-CSCG and CSCG–JEPA are on that line and not on `main`.
 * **Companions:** `docs/gradient_cscg_formulation.md` (grad-CSCG) and `docs/online_jepa_cscg_formulation.md` (CSCG–JEPA). Notation follows those documents.
@@ -64,30 +64,31 @@ The posterior is a mixture over "explained by expert 1" and "explained by expert
 
 **3.3 The gate is a one-dimensional tilt.** Global constants cancel in normalisation, so only $w_{t,1}/w_{t,2}$ matters. Uniform weights $(1,1)$ and $(\tfrac12,\tfrac12)$ are identical. The gate adds an *evidence-dependent* prior over which block of output clones is active, and $U$ can already shift mass between the blocks as a function of the previous state and action. The gate's only extra degree of freedom is its dependence on the current beliefs. Expect at most a small difference between arms 3 and 4. Measure how much the gate actually varies over time before interpreting it.
 
-**3.4 Capacity on level 23.** In the table, GT is the number of cells per observation class. Experts use $n_k(x)=\lceil\sqrt{\mathrm{GT}(x)}\rceil$.
+**3.4 Capacity on level 23 (corrected at implementation).** The first draft gave each expert $\lceil\sqrt{\mathrm{GT}(x)}\rceil$ clones. That is wrong. Having $n_1n_2\ge\mathrm{GT}$ product symbols is *necessary but not sufficient*. Independently filtered experts can only carry codes that are Markov quotients of the room dynamics, in practice column and row. With 5 centre clones, an expert cannot track the 6 centre columns, so no exactly factorised solution exists. The implemented allocation (`deep_cscg.capacity_table`) is symmetric and assigns no roles: $n_k(x)=\max(\#\text{rows}(x),\#\text{cols}(x))$ for both experts. This is the smallest symmetric allocation in which either expert alone could carry a column or a row code. The runner refuses to start unless every class satisfies (i) product symbols ≥ cells, (ii) concatenation output clones ≥ cells and (iii) $n_k\ge$ rows and $n_k\ge$ cols.
 
-| class | GT | $n_k$ | concat symbols $n_1+n_2$ | product symbols $n_1n_2$ |
-| --- | --- | --- | --- | --- |
-| corners (×4) | 1 | 1 | 2 | 1 |
-| top/bottom edge (×2) | 6 | 3 | 6 | 9 |
-| left/right edge (×2) | 3 | 2 | 4 | 4 |
-| centre | 18 | 5 | 10 | 25 |
-| **total** | **40** | **19** | **38** | **55** |
+| class | cells | rows×cols | $n_k$ | concat symbols | concat output ($m=2$) | product symbols |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| corners (×4) | 1 | 1×1 | 1 | 2 | 4 | 1 |
+| top/bottom edge (×2) | 6 | 1×6 | 6 | 12 | 24 | 36 |
+| left/right edge (×2) | 3 | 3×1 | 3 | 6 | 12 | 9 |
+| centre | 18 | 3×6 | 6 | 12 | 24 | 36 |
+| **total** | **40** | | **28** | **56** | **112** | **130** |
 
-With one clone per symbol, the concatenation output cannot represent the room: its centre has 10 slots for 18 cells. It needs $m\ge2$, which gives 76 output clones, and it then rebuilds the joint state itself. The experts' contribution reduces to evidence that splits 76 clones. With the same experts, the product output already has enough distinct symbols, so a factorised solution is reachable without extra output capacity. This contrast is the cleanest available test of "selection versus composition".
+The product output has 130 symbols for 40 cells: a factorised code is reachable but not forced, and 90 symbols are spare. Concatenation needs $m=2$ (24 centre slots for 18 cells) and must rebuild the joint state itself.
 
-**3.5 Parameter counts on level 23** ($A=4$; transitions $A N^2$).
+**3.5 Parameter counts on level 23, as implemented** ($A=4$).
 
 | arm | configuration | parameters |
-| --- | --- | --- |
-| 1 | monolithic, GT allocation (40) | 6,400 |
-| 1′ | monolithic, capacity-matched (76 clones, about 8.4 per observation) | 23,104 |
-| 2 | 2×19 experts + linear-softmax readout $A\times9\times38$ | 2,888 + 1,368 |
-| 2b | 2×19 experts + product-of-experts readout $p\propto p_1p_2$ (gated exponents $w_k$) | 2,888 (+78) |
-| 3 / 4 | 2×19 experts + concatenation output, $m=2$ (76) [+ gate 78] | 2,888 + 23,104 (+78) |
-| 5 | 2×19 experts + product output, $m=1$ (55) | 2,888 + 12,100 |
+| --- | --- | ---: |
+| 1 `mono_gt` | monolith, GT allocation (40 clones) | 6,400 |
+| 1′ `mono_matched` | monolith, product allocation plus clones until $AN^2$ ≤ arm 5 (135 clones) | 72,900 |
+| 2 `readout_linear` | 2×28 experts + linear-softmax readout $A\times9\times56$ | 8,324 |
+| 2b `readout_product` | 2×28 experts, Cartesian-product readout $p(x')\propto\sum_{(i,j)\text{ compatible}}\pi_1(i)\pi_2(j)=p_1(x')p_2(x')$ | 6,272 |
+| 3 `concat_uniform` | 2×28 experts + output over 112 clones | 56,448 |
+| 4 `concat_gated` | as 3 + gate $V\in\mathbb R^{2\times56}, b$ | 56,562 |
+| 5 `product` | 2×28 experts + output over 130 pair symbols | 73,872 |
 
-Arms 3 and 4 have about 4× the parameters of the GT monolith, so arm 1′ is required. To match, scale the monolith's clones uniformly and report against both 1 and 1′. Wall-clock cost is dominated by the output's $O(M^2)$ per step.
+Arm 1′ is parameter-matched to arm 5 (99%). Arm 1 is approximately parameter-matched to arms 2 and 2b. Level 22 has 12 cells, 12 clones per expert and 18 product symbols, with $m=1$.
 
 **3.6 Collapse and symmetry modes, with detectors.**
 

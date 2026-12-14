@@ -232,9 +232,9 @@ def evaluate(model, walks, gt, protocol, positions):
     return row, tensors, spatial
 
 
-def oracle_nll(gt, cell_obs, n_obs, walks):
-    """Reference floor: causal filter of a CSCG whose clones are the true cells and whose tensor is the
-    empirical ground-truth transition tensor of the held-out walks (an optimistic oracle)."""
+def oracle_model(gt, cell_obs, n_obs):
+    """CSCG whose clones are the true cells and whose tensor is the empirical ground-truth transition
+    tensor of the held-out walks (an optimistic oracle)."""
     import torch
     counts = np.asarray(gt["T_GT"], dtype=float) + 1e-9
     model = dc.DeepCSCG("monolithic", n_obs, counts.shape[0], 0, mono_clones=np.bincount(cell_obs, minlength=n_obs))
@@ -242,9 +242,15 @@ def oracle_nll(gt, cell_obs, n_obs, walks):
     T = counts[:, order][:, :, order]
     with torch.no_grad():
         model.output.W.copy_(torch.as_tensor(np.log(T / T.sum(-1, keepdims=True))))
-    log_p = np.concatenate([dc.filter_walk(model, x, a)["log_p"] for x, a, _, _ in walks])
-    return dict(oracle_nll_bits=float(-log_p.mean() / LN2),
-                note="true-cell clones + empirical GT transitions of the evaluation walks; uniform initial belief")
+    return model
+
+
+def oracle_nll(model, walks):
+    log_p = np.concatenate([dc.filter_walk(model, x, a)["log_p"] for x, a in walks])
+    return float(-log_p.mean() / LN2)
+
+
+ORACLE_TRAINING_TOLERANCE_BITS = 0.05
 
 
 # --------------------------------------------------------------------------- one case
@@ -308,7 +314,10 @@ def main():
     p.add_argument("--learning-rate", type=float, default=0.03)
     p.add_argument("--learning-rates", type=Path, help="JSON {arm: lr} overriding --learning-rate per arm")
     p.add_argument("--expert-nll-weight", type=float, default=0.)
-    p.add_argument("--rand-prob", type=float, default=.3)
+    p.add_argument("--rand-prob", type=float, default=.3, help="Training trajectory policy (dataset rand_prob)")
+    p.add_argument("--eval-rand-prob", type=float, help="Held-out walk policy (default: --rand-prob)")
+    p.add_argument("--source-steps", type=int,
+                   help="Length of the stored trajectory to take prefixes from (default: max(2000, max --steps))")
     p.add_argument("--walks", type=int, default=10)
     p.add_argument("--walk-length", type=int, default=500)
     p.add_argument("--evaluation-seed", type=int, default=10000,
@@ -318,13 +327,15 @@ def main():
     args = p.parse_args()
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     rates = json.loads(args.learning_rates.read_text()) if args.learning_rates else {}
+    eval_rand_prob = args.rand_prob if args.eval_rand_prob is None else args.eval_rand_prob
     implementation = {name: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for name, path in
                       dict(algorithm="src/mercury_runs/algorithms/cscg/deep_cscg.py",
                            runner="scripts/run_deep_cscg_experiment.py").items()}
     manifest = dict(levels=args.levels, seeds=args.seeds, steps=args.steps, arms=args.arms, epochs=args.epochs,
                     window=args.window, segment_length=args.segment_length,
                     learning_rates={arm: rates.get(arm, args.learning_rate) for arm in args.arms},
-                    expert_nll_weight=args.expert_nll_weight, rand_prob=args.rand_prob, walks=args.walks,
+                    expert_nll_weight=args.expert_nll_weight, rand_prob=args.rand_prob, eval_rand_prob=eval_rand_prob,
+                    source_steps=args.source_steps, walks=args.walks,
                     walk_length=args.walk_length, evaluation_seed=args.evaluation_seed, implementation=implementation,
                     objective="mean next-observation NLL of the top readout (prediction before the target is incorporated)"
                               " + expert_nll_weight * sum of expert next-observation NLLs; truncated BPTT, Adam")
@@ -339,7 +350,7 @@ def main():
     for level in args.levels:
         sensor, sensor_range = level_sensor(level)
         protocol = default_canonical_v4_protocol(
-            level=level, sensor=sensor, sensor_range=sensor_range, rand_prob=args.rand_prob,
+            level=level, sensor=sensor, sensor_range=sensor_range, rand_prob=eval_rand_prob,
             evaluation_seed=args.evaluation_seed, number_of_walks=args.walks, walk_length=args.walk_length,
             valid_trajectories_only=False, edge_thresholds=[1e-6])
         protocol.decoder = "causal_filter_argmax_top_layer"
@@ -363,11 +374,23 @@ def main():
                                                   walks["gt_exact_per_walk"], walks["gt_action_per_walk"]):
             inc = np.argmax(np.asarray(incoming), axis=1)
             indexed.append((map_to_indices(vocabulary, np.asarray(x)), inc[1:], np.asarray(truth), gt_actions))
+        oracle = oracle_model(gt, cell_obs, len(vocabulary))
         if not oracle_path.exists():
-            write_json(oracle_path, oracle_nll(gt, cell_obs, len(vocabulary), indexed))
+            write_json(oracle_path, dict(oracle_nll_bits=oracle_nll(oracle, [(w[0], w[1]) for w in indexed]),
+                                         note="true-cell clones + empirical GT transitions of the evaluation walks"))
         max_steps = max(args.steps)
+        source_steps = args.source_steps or max(2000, max_steps)
         for seed in args.seeds:
-            stream_x, stream_a, _ = training_stream(level, seed, args.rand_prob, max(2000, max_steps), vocabulary)
+            stream_x, stream_a, data = training_stream(level, seed, args.rand_prob, source_steps, vocabulary)
+            # Data-validity guard: the training stream must come from the environment the evaluation
+            # walks are generated from (stale datasets for an older layout fail this check).
+            check = oracle_nll(oracle, [(stream_x[:max_steps], stream_a[:max_steps - 1])])
+            write_json(output / f"level={level}" / f"seed={seed}" / "data_check.json",
+                       dict(dataset=data["path"], sha256=data["sha256"], oracle_training_nll_bits=check,
+                            tolerance_bits=ORACLE_TRAINING_TOLERANCE_BITS))
+            if check > ORACLE_TRAINING_TOLERANCE_BITS:
+                raise ValueError(f"Level {level} seed {seed}: training stream {data['path']} scores {check:.3f} bits "
+                                 "under the current environment's oracle; it was generated from a different layout")
             for steps in args.steps:
                 for name in args.arms:
                     arm, mono = ARM_CONFIGS[name]
