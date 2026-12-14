@@ -1,0 +1,187 @@
+# Deep-CSCG: composing differentiable CSCGs — assessment and plan
+
+* **Status:** pre-implementation design review. No code yet.
+* **Date:** 2026-12-14
+* **Branch:** `deep-cscg-plan`, based on `jepa-10seed-p08` because grad-CSCG and CSCG–JEPA are on that line and not on `main`.
+* **Companions:** `docs/gradient_cscg_formulation.md` (grad-CSCG) and `docs/online_jepa_cscg_formulation.md` (CSCG–JEPA). Notation follows those documents.
+
+## 0. Summary
+
+1. **The proposed concatenation composition is a switching mixture (logical OR), not a conjunction (logical AND).** Each output clone checks its evidence against exactly one expert clone. No single output hypothesis can be confirmed by both experts at the same time. Under virtual-evidence semantics, the learned gate reduces to one scalar log-odds tilt between the two expert blocks. Concatenation can therefore implement *selection*, and fusion only across time through output transitions. It cannot implement within-time-step complementary inference such as "expert 1 says column 3 and expert 2 says row 2". This holds before any training, so the experiment cannot test whether concatenation achieves composition. It can only measure how the output CSCG uses selection.
+2. **The output CSCG contains the monolithic CSCG as a special case.** Its clones are deterministically tied to observations through the expert clones, so with uninformative expert evidence it *is* a monolithic CSCG with $(n_1+n_2)\,m$ clones per observation. Any gain must be shown against a capacity-matched monolithic CSCG and with an **evidence-lesion** test. Comparing against the 40-clone monolith alone will confound capacity with composition.
+3. **A minimal conjunctive arm is needed to answer the research question.** In this arm the intermediate symbols are expert-clone *pairs* with evidence $f^1(i)\,f^2(j)$, so the composition is a product of experts. It uses no attention, routing or deep gate. With experts of about $\sqrt{\text{GT}}$ capacity per observation, this output has exactly the capacity needed for level 23, so factorisation is *possible* but not imposed. I recommend adding it as arm 5, together with a product-of-experts readout as arm 2b.
+4. **Grad-CSCG's objective cannot be reused unchanged.** `GradCSCG.evaluate` minimises EM's history-count surrogate $-\langle\lambda S+\kappa,\log T\rangle$ plus a window NLL. It recovers E-step counts from the identity $T\odot\nabla=-X$. That identity, and Fisher's identity behind the history term, hold only for a single HMM. A composed model has no expected-count sufficient statistics. The reusable parts are the log-space forward recursion, the deterministic-emission mask, the softmax-logit parameterisation, float64 and Keras-default Adam, carried boundary beliefs and the evaluation stack. Training becomes truncated BPTT over the same causal windows for *every* arm, including a re-trained monolithic baseline.
+5. **The trained experts become clone-structured recurrent feature extractors.** Under a top-level prediction loss, nothing requires an expert's $T^k$ to be a good generative model of $x$. Each layer remains an exact causal filter *given its input*, but the stack is a conditional (input–output) model, not one HMM. Interpretability must be measured, for example with each expert's own predictive NLL, rather than assumed.
+
+## 1. What exists (inspection findings)
+
+| Component | Location | Relevance |
+| --- | --- | --- |
+| grad-CSCG | `src/mercury_runs/algorithms/cscg/torch_gradient.py::GradCSCG` (branches `integrate/cscg-jepa`, `jepa-10seed-p08`, …) | Logits $W\in\mathbb R^{A\times N\times N}$, $T=\mathrm{softmax}_\text{row}(W)$, init $W=\log T_0$, float64, Adam $(0.9,0.999,10^{-7})$. Objective = history counts + window NLL (Section 4 explains why the history term is not reusable). |
+| Log-space forward recursion | `torch_gradient.batch_neg_log_likelihood` | Batched, length-masked, deterministic emission via `mask(obs)` with `NEG_INF=-1e10`, starting from a carried boundary log-belief. **This is the core primitive to generalise to soft evidence.** |
+| JEPA data term (torch) | `GradCSCG.jepa_term` | $(1-\rho)\,\text{NLL}_{\text{1-step}}+\rho\,\overline{\mathrm{KL}}(q_u\,\|\,b_u^\top T_{a_u})$ with **detached** source beliefs $b_u$ and EMA-teacher targets $q_u$. |
+| Online driver | `distillation.py::train_experiment` | Per-arrival loop, `CarriedFilter`, EMA teacher $\tau=2^{-1/h}$, smoothed teacher window, checkpoints and work counters. Interleaves the EM, legacy-penalty and gradcscg paths. **Deep-CSCG should not be added to this function.** |
+| Runner and evaluation | `scripts/run_cscg_distillation_experiment.py` (`load_training`, `ground_truth_clone_allocation`, `evaluate_snapshot`), `scripts/analysis/cscg_distillation_matched_eval.py` | `evaluate_snapshot(T, n_clones, …)` decodes with the causal filter argmax and reports canonical action-TV, non-self TV, edge F1, purity, recall, clone utilisation and NLL in bits. It runs unchanged on each **expert**, which is a full CSCG over $x$. |
+| Action alignment | throughout | `actions[u]` causes `observations[u+1]` (source-aligned). Keep this convention. |
+| Initial tensor | runner l.610: `row_normalize(RandomState(seed).rand(A,N,N)+κ)` | Two experts initialised from the same seed are **identical**, and symmetric gradients would keep them identical. Use distinct sub-seeds. |
+
+**Environment (per your instruction, levels 22 and 23).** Under the default `cardinal distance`, range-1 sensor, both rooms emit **9 observation symbols** (wall adjacency N/E/S/W) under **4 actions**.
+
+* **Level 23 (primary):** the interior is 8×5 = 40 cells, made up of 4 corners, top and bottom edges of 6 cells each, left and right edges of 3 cells each, and an 18-cell (6×3) centre class. Ten seeds of `p0.3` trajectories exist at 2000 and 5000 steps, and `load_training` already takes 500, 1000, 2000 and 5000 as prefixes.
+* **Level 22 (smoke):** the interior is 4×3 = 12 cells, the edge classes hold 1–2 cells and the centre holds 2. It has almost no aliasing and is useful for tests and plumbing only. Thirty seeds of 2000 steps are available.
+
+## 2. Model
+
+Write $x_t$ for the observation, $a_t$ for the action causing $x_t\to x_{t+1}$, and $C_k(x)$ for expert $k$'s clones of $x$. Expert $k\in\{1,2\}$ has $N_k$ clones and tensor $T^k=\mathrm{softmax}(W^k)$.
+
+**Expert filtering** follows the existing recursion:
+
+$$\log\tilde f^k_{t+1}=\mathrm{lse}_i\big(\log f^k_t(i)+\log T^{k,a_t}_{i\cdot}\big)+\log e^k_{x_{t+1}},\qquad f^k_{t+1}=\tilde f^k_{t+1}/\textstyle\sum\tilde f^k_{t+1}.$$
+
+**Composition.** For uniform concatenation, $c_t=[\,f^1_t;\,f^2_t\,]/2$. For gated concatenation, $w_t=\mathrm{softmax}(V[f^1_t;f^2_t]+b)$ and $c_t=[\,w_{t,1}f^1_t;\,w_{t,2}f^2_t\,]$.
+
+**Output CSCG.** Its symbols are the $N_1+N_2$ expert-clone identities, and $m_s$ output clones belong to symbol $s$. Output clone $j$ has symbol $\sigma(j)$ and tensor $U=\mathrm{softmax}(R)$. The output filter treats $c_t$ as **virtual (likelihood) evidence**:
+
+$$\log\tilde g_{t+1}(j)=\mathrm{lse}_i\big(\log g_t(i)+\log U^{a_t}_{ij}\big)+\log c_{t+1}(\sigma(j)).$$
+
+This changes one line of `batch_neg_log_likelihood`: the hard mask is replaced by the gathered soft log-evidence $\log c_{t+1}[\sigma]$. With one-hot $c$ it reduces exactly to the hard mask, which gives a regression test.
+
+**Readout (parameter-free).** Each symbol $\sigma(j)$ is an expert clone with a deterministic observation $o(\sigma(j))$, so the output CSCG predicts the next observation natively:
+
+$$p(x_{t+1}=x\mid\cdot)=\sum_j g_t(j)\sum_k U^{a_t}_{jk}\,\mathbf 1[o(\sigma(k))=x].$$
+
+No readout parameters are needed. This is the same predictive the monolithic grad-CSCG optimises, so the loss $-\log p(x_{t+1})$ is comparable across arms.
+
+## 3. Mathematical assessment
+
+**3.1 Validity.** Virtual evidence is a valid potential: $c_{t+1}(\sigma(j))$ is nonzero only when $o(\sigma(j))=x_{t+1}$, because $f^k_{t+1}$ is supported on $C_k(x_{t+1})$. The output belief is therefore always supported on output clones of the current observation, and filtering is exactly $g\propto(\text{prediction})\odot\ell$. The loss is the prequential log-loss of $x$ under a causal predictive model, $\prod_t p(x_{t+1}\mid x_{\le t},a_{\le t})$, which is a proper scoring rule. It is **not** the marginal likelihood of a single joint HMM. The output's normaliser $\sum_j\tilde g(j)$ is not a likelihood of anything and must not be used as a loss: it is maximised trivially by peaking on high-$c$ symbols. Exact-posterior semantics hold within each layer, conditional on its inputs.
+
+**3.2 Concatenation is OR.** The output likelihood of state $j$ depends on one expert only:
+
+$$\ell_t(j)=\begin{cases}w_{t,1}f^1_t(\sigma(j)) & \sigma(j)\in\text{expert }1\\[2pt] w_{t,2}f^2_t(\sigma(j)) & \sigma(j)\in\text{expert }2.\end{cases}$$
+
+The posterior is a mixture over "explained by expert 1" and "explained by expert 2" hypotheses. A peaked expert dominates the comparison, and the two experts' clones are compared on scales that share no semantics. Complementary information can only be integrated across time, for example when the output is in an expert-2 state at $t-1$ and moves into an expert-1 state at $t$. A model built this way is a switching model.
+
+**3.3 The gate is a one-dimensional tilt.** Global constants cancel in normalisation, so only $w_{t,1}/w_{t,2}$ matters. Uniform weights $(1,1)$ and $(\tfrac12,\tfrac12)$ are identical. The gate adds an *evidence-dependent* prior over which block of output clones is active, and $U$ can already shift mass between the blocks as a function of the previous state and action. The gate's only extra degree of freedom is its dependence on the current beliefs. Expect at most a small difference between arms 3 and 4. Measure how much the gate actually varies over time before interpreting it.
+
+**3.4 Capacity on level 23.** In the table, GT is the number of cells per observation class. Experts use $n_k(x)=\lceil\sqrt{\mathrm{GT}(x)}\rceil$.
+
+| class | GT | $n_k$ | concat symbols $n_1+n_2$ | product symbols $n_1n_2$ |
+| --- | --- | --- | --- | --- |
+| corners (×4) | 1 | 1 | 2 | 1 |
+| top/bottom edge (×2) | 6 | 3 | 6 | 9 |
+| left/right edge (×2) | 3 | 2 | 4 | 4 |
+| centre | 18 | 5 | 10 | 25 |
+| **total** | **40** | **19** | **38** | **55** |
+
+With one clone per symbol, the concatenation output cannot represent the room: its centre has 10 slots for 18 cells. It needs $m\ge2$, which gives 76 output clones, and it then rebuilds the joint state itself. The experts' contribution reduces to evidence that splits 76 clones. With the same experts, the product output already has enough distinct symbols, so a factorised solution is reachable without extra output capacity. This contrast is the cleanest available test of "selection versus composition".
+
+**3.5 Parameter counts on level 23** ($A=4$; transitions $A N^2$).
+
+| arm | configuration | parameters |
+| --- | --- | --- |
+| 1 | monolithic, GT allocation (40) | 6,400 |
+| 1′ | monolithic, capacity-matched (76 clones, about 8.4 per observation) | 23,104 |
+| 2 | 2×19 experts + linear-softmax readout $A\times9\times38$ | 2,888 + 1,368 |
+| 2b | 2×19 experts + product-of-experts readout $p\propto p_1p_2$ (gated exponents $w_k$) | 2,888 (+78) |
+| 3 / 4 | 2×19 experts + concatenation output, $m=2$ (76) [+ gate 78] | 2,888 + 23,104 (+78) |
+| 5 | 2×19 experts + product output, $m=1$ (55) | 2,888 + 12,100 |
+
+Arms 3 and 4 have about 4× the parameters of the GT monolith, so arm 1′ is required. To match, scale the monolith's clones uniformly and report against both 1 and 1′. Wall-clock cost is dominated by the output's $O(M^2)$ per step.
+
+**3.6 Collapse and symmetry modes, with detectors.**
+
+* (a) **Output ignores the experts** and becomes a monolith. Detect it with the evidence lesion: replace $f^k_t$ by uniform over $C_k(x_t)$ and measure ΔNLL.
+* (b) **Expert collapse:** $f^k$ stays near uniform within $C_k(x)$. Detect it with expert belief entropy within each observation class and with $I(z^k;\text{position}\mid x)$.
+* (c) **Redundancy:** experts equal up to a permutation. Detect it with $I(z^1;z^2\mid x)$ against $\min_k H(z^k\mid x)$.
+* (d) **Gate saturation** or a constant gate.
+* (e) **Symmetry:** identical initialisation keeps the experts identical. Distinct seeds break it, but the uniform arm can still drift towards (c).
+
+## 4. Optimisation
+
+**Why the existing objective does not transfer.** The online grad-CSCG objective $\bar G_t$ represents all history before the window by committed E-step counts $S_t$. That is legitimate for one HMM, because $\nabla\log p=\nabla Q$ at the E-step point. For $W^k$ inside a composed model, the gradient is not an expected count. There is no $S$ to commit, and `evaluate`'s read-off $C=-(\nabla_{\log T}\cdot M+\text{history})/\text{inc}$ has no meaning.
+
+**Proposed regime (same for all arms).** Training uses truncated BPTT over the fixed training prefix $x_{0:N}$, $N\in\{500,1000,2000,5000\}$.
+
+* Use contiguous windows of $W$ observations, with $W=41$ as in existing runs.
+* Each layer starts a window from its **detached carried boundary belief**, refreshed causally from the previous window: the same convention as `boundary_log_belief`.
+* The loss is the mean next-observation NLL over the window's transitions.
+* Run several epochs with an equal number of Adam steps for every arm. Learning rate is swept over $\{10^{-3},10^{-2},10^{-1}\}$ and selected per arm on a held-out walk, never on test.
+* Inference is strictly forward (filtering); no smoothing is used in the student.
+* The monolithic baseline is re-trained under this regime. Existing online-EM and online-gradcscg results are reported as external references only.
+
+**Gradient flow.** Gradients pass from the loss through $U$, then $c_t$, then $f^k_t$, which depends on $T^k$ across the window, and also into $V,b$. Zero belief entries sit at `NEG_INF` and receive zero gradient, the same as the existing mask. Log-evidence is computed as $\log w_k+\log f^k$ (log-softmax gate), so evidence is never exponentiated. Use float64 throughout, and raise `NumericalInstabilityError` on any non-finite loss or gradient, as `GradCSCG` does.
+
+**Option to discuss, off by default.** One variant adds each expert's own predictive NLL to the loss, $\mathcal L=\mathcal L_\text{out}+\beta\sum_k\mathcal L_k$. This is not a specialisation loss: it is the objective each CSCG already has, and it keeps experts generative and interpretable. It also changes what the experts are, so start at $\beta=0$ and run $\beta=1$ as a single ablation if experts lose interpretability, as diagnosed by each expert's NLL.
+
+## 5. CSCG–JEPA phase (after the NLL phase)
+
+* Use one EMA teacher $\bar\theta=\tau\bar\theta+(1-\tau)\theta$ over **all** parameters $\{W^1,W^2,R,V,b\}$, with the existing $\tau=2^{-1/h}$.
+* **Teacher target:** the teacher runs its experts causally (or smoothed, since the teacher may look ahead), then *smooths the output layer* over its window with virtual evidence. Forward–backward with evidence potentials is valid. The targets $q_u$ are output-clone marginals, consistent with "a single teacher, no per-expert targets".
+* **Student term:** $\mathrm{KL}(q_u\,\|\,g_u^\top U_{a_u})$ restricted to output clones of $x_{u+1}$, the same form as `GradCSCG.jepa_term`.
+* **Required deviation:** the existing code detaches the source beliefs $b_u$. If they stay detached, *no JEPA gradient reaches the experts or the gate*. Deep-CSCG must keep $g_u$, and hence the experts, attached. That reopens the standard JEPA collapse route: teacher and student agreeing on uninformative beliefs. Keep $\rho<1$ so that the observation NLL anchors the objective, and monitor target entropy and the evidence lesion.
+* Clone identities between student and teacher are aligned by construction through the EMA, as in the existing design.
+
+## 6. Implementation plan (smallest change set)
+
+1. **`src/mercury_runs/algorithms/cscg/deep_cscg.py`** (new, about 250 lines, torch):
+   * `soft_forward(log_T, log_belief0, log_evidence, A)` generalises `batch_neg_log_likelihood` by taking per-step log-evidence for each clone instead of the hard mask. It returns the per-step log-beliefs and the next-step log-predictive.
+   * `ExpertCSCG` wraps `W`, `state_obs`, a hard-mask evidence function and a boundary.
+   * `Composition` is one of `concat_uniform`, `concat_gated`, `product`, `product_gated`.
+   * `DeepCSCG` composes experts, composition and output `R`/`symbol_of_clone`, plus the native readout. `ExpertsReadout` implements arm 2 (linear+softmax) and arm 2b (PoE).
+   * `train_tbptt(model, x, a, window, epochs, lr, seed, checkpoints, callback)` returns snapshots: each expert's $T^k$, $U$, $V$ and work counters.
+2. **Reuse, not change:** `torch_gradient.NEG_INF`, `boundary_log_belief`, the Adam settings and `NumericalInstabilityError`. Leave `distillation.train_experiment` untouched.
+3. **`scripts/run_deep_cscg_experiment.py`** imports `load_training`, `ground_truth_clone_allocation` and `evaluate_snapshot` from the existing runner and writes the same `rows.json` layout per arm. Each expert is evaluated with `evaluate_snapshot` as-is.
+4. **`scripts/analysis/deep_cscg_diagnostics.py`** decodes held-out walks and computes:
+   * the output layer's canonical metrics (its argmax clone versus GT position, reusing `compute_transition_statistics` / `evaluate_transition_structure_canonical` on $U$);
+   * MI and selectivity;
+   * lesions, gate statistics and per-layer gradient norms;
+   * per-clone spatial heatmaps.
+5. **`tests/src/mercury_runs/test_deep_cscg.py`:**
+   * `soft_forward` with one-hot evidence equals `batch_neg_log_likelihood` ($10^{-12}$);
+   * with $m=1$ and one-hot experts, the output equals a monolithic CSCG;
+   * soft-evidence filtering matches brute-force enumeration on a tiny model;
+   * autodiff matches finite differences for all parameter groups;
+   * filtering is causal (perturbing $x_{t+k}$ leaves $g_t$ unchanged);
+   * gate weights of $(c,c)$ are invariant to $c$ (Section 3.3);
+   * distinct expert seeds give distinct initial tensors.
+
+## 7. Experimental design
+
+**Arms.** 1 and 1′ (monolith: GT and capacity-matched), 2 (experts + linear readout), 2b (experts + PoE readout), 3 (concat-uniform), 4 (concat-gated), 5 (product output). An optional 5g adds a geometric gate to arm 5.
+
+**Grid.**
+* Level 23, `p0.3`, seeds 0–9, $N\in\{500,1000,2000,5000\}$, $W=41$, equal Adam steps per $N$ across arms.
+* Level 22 runs at 3 seeds as a smoke pass first.
+* Learning rate is chosen per arm on seed 0 with held-out walks, then frozen.
+
+**Primary outcomes.** These are the existing held-out metrics with the evaluation protocol unchanged (`EVAL_WALKS=10`, length 500, `rand_prob=0.1`):
+* held-out NLL in bits per symbol;
+* for the top layer: canonical action-TV, non-self TV, edge F1, purity and recall.
+
+Statistics are paired per seed (Wilcoxon), using the machinery of the existing seed report.
+
+**Mapping research questions to contrasts.**
+
+| question | contrast |
+| --- | --- |
+| Sample efficiency of composition | {3, 4, 5} vs 1′ (and 1) along $N$ |
+| Complementarity under joint training | $I(z^1;\text{pos}\mid x)$, $I(z^2;\text{pos}\mid x)$, $I(z^1;z^2\mid x)$, and **synergy**: $I(z^1,z^2;\text{pos}\mid x)-\max_k I(z^k;\text{pos}\mid x)$; selectivity maps for row and column |
+| Gating | 4 vs 3; gate entropy and variance over time; correlation of the gate with expert belief entropy |
+| Second CSCG layer vs readout | 3/4/5 vs 2/2b |
+| Selection vs composition | 3/4 vs 5; single-expert lesion ΔNLL (selection: one lesion is harmless; conjunction: both hurt) |
+| Ambiguity resolution | top-layer purity minus the best expert's purity, restricted to centre-class time steps |
+| Interpretability retained | each expert's own NLL and canonical metrics; top-layer edge F1 |
+
+**Other diagnostics.**
+* Gradient norms per parameter group: $\|\nabla W^k\|$, $\|\nabla R\|$, $\|\nabla V\|$.
+* Collapse indicators: effective clone count $\exp H$ of occupancy per layer.
+* Wall-clock time and parameter counts per arm.
+
+## 8. Decisions taken and points to confirm
+
+* **Environment:** levels 23 (primary) and 22 (smoke), as you instructed.
+* **Expert capacity:** $\lceil\sqrt{\mathrm{GT}}\rceil$ per observation for each expert, using GT counts as an oracle only, the same as the existing `ground_truth` allocation. A uniform-allocation variant can follow.
+* **Training regime:** offline multi-epoch TBPTT on fixed prefixes for every arm, rather than per-arrival online updates. Online Deep-CSCG would need a replacement for the count-based history term, which is a separate research question.
+* **To confirm: arms 2b and 5.** They go beyond the original four arms, but without them the selection-versus-composition question cannot be answered. They add no routing, attention or deep gating.
+* **To confirm: the expert-NLL auxiliary** ($\beta$, Section 4): off by default.
