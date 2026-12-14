@@ -100,12 +100,13 @@ def reconstruct_linear(case_dir, cache_path, level, seed, steps, capacity, n_obs
         model = build_model("readout_linear", saved, capacity, n_obs, seed)
         model.load_state_dict(torch.load(cache_path))
         return model, json.loads(cache_path.with_suffix(".json").read_text())
-    x, a, _ = runner.training_stream(level, seed, manifest["rand_prob"], manifest["source_steps"], vocabulary)
+    source = manifest.get("source_steps") or max(2000, max(manifest["steps"]))   # older manifests: runner default
+    x, a, _ = runner.training_stream(level, seed, manifest["rand_prob"], source, vocabulary)
     model = dc.DeepCSCG("readout_linear", n_obs, 4, seed, expert_clones=[capacity["expert_clones"]] * 2,
                         concat_multiplicity=capacity["concat_multiplicity"])
     config = dc.TrainConfig(window=manifest["window"], segment_length=manifest["segment_length"],
                             epochs=manifest["epochs"], learning_rate=manifest["learning_rates"]["readout_linear"],
-                            expert_nll_weight=manifest["expert_nll_weight"])
+                            expert_nll_weight=manifest.get("expert_nll_weight", 0.))
     dc.train(model, x[:steps], a[:steps - 1], config)
     rebuilt = model.tensors()["experts"]
     err = max(float(np.abs(rebuilt[k] - saved[f"expert{k + 1}"]).max()) for k in range(2))
