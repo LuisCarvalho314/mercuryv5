@@ -82,6 +82,8 @@ def load_walks(study_root, level, rand_prob, evaluation_seed, n_walks, length, v
 # Arms trained by other runners, evaluated as the architecture they share (same tensors, same filtering).
 ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_compatible": "readout_product",
          "jepa_mono_matched": "mono_matched",
+         **{f"jepa_logint_l{lam}": "readout_product" for lam in ("0", "0.1", "0.5", "1.0")},
+         **{f"jepa_temp_l{lam}": "readout_product" for lam in ("0.1", "0.5", "1.0")},
          **{f"jepa_{c}_{v}": "readout_product" for c in ("mix", "bilinear", "concat") for v in ("gt", "pairs")},
          **{a: "readout_product" for a in ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free",
                                            "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed",

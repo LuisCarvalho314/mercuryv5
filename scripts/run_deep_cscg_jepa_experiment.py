@@ -5,6 +5,10 @@ Arms (same capacities as the NLL runner; the NLL baselines are reused from its o
   jepa_mono          GT-sized monolithic grad-CSCG, objective KL(q || p)
   jepa_unrestricted  two experts, KL(q1 x q2 || p1 x p2)           (exactly separable)
   jepa_compatible    two experts, KL(q1 x q2 || M(p1 x p2) / Z)    (coupled through Z only)
+  jepa_logint_l<L>   two experts, KL(F_L(q1, q2) || F_L(p1, p2)), multiplicative log-space composition with fixed
+                     lambda = L (deep_cscg_logint); L = 0 reproduces jepa_unrestricted exactly
+  jepa_temp_l<L>     factorisable temperature control F_{0, tau}, tau matched (per level / seed, training data only)
+                     to the coupled-joint entropy of jepa_logint_l<L>; tau from --temperature-match
 
 PYTHONPATH=.:src .venv/bin/python scripts/run_deep_cscg_jepa_experiment.py --levels 22 --seeds 0 1 2 \
     --steps 2000 --epochs 120 --learning-rate 0.03 --rand-prob 0.8 --output results/diagnostics/deep_cscg_jepa_l22_smoke
@@ -37,7 +41,49 @@ from mercury_runs.infrastructure.paper_precision import (  # noqa: E402
 
 JEPA_ARMS = {"jepa_mono": ("monolithic", "mono"),
              "jepa_unrestricted": ("readout_product", "unrestricted"),
-             "jepa_compatible": ("readout_product", "compatible")}
+             "jepa_compatible": ("readout_product", "compatible"),
+             **{f"jepa_logint_l{lam}": ("readout_product", "logint") for lam in ("0", "0.1", "0.5", "1.0")},
+             **{f"jepa_temp_l{lam}": ("readout_product", "logint") for lam in ("0.1", "0.5", "1.0")}}
+PROBE_EVERY = 10
+
+
+def interaction_of(name):
+    return float(name.rsplit("_l", 1)[1]) if name.startswith("jepa_logint_l") else 0.
+
+
+def make_probe(x, a, config, window=40):
+    """Diagnostics during training (no effect on optimisation): expert transition snapshots, within-observation
+    contextual gradient coupling of the arm's own loss (student side: expert 2's prediction redistributed within
+    observation classes; teacher side: its long-context target), on the first window of every segment with the
+    current EMA teacher; cross-expert gradient dependence (expert 2 logits replaced by a random draw)."""
+    from mercury_runs.algorithms.cscg import deep_cscg_composition as cc
+    from mercury_runs.algorithms.cscg import deep_cscg_logint as li
+    import torch
+
+    def probe(model, teacher_log_T, X, A):
+        ls = dj.layers(model)
+        out = dict(expert_T=[l.log_T().exp().detach().numpy().tolist() for l in ls])
+        w = min(window, A.shape[1])
+        with torch.no_grad():
+            lf = dj.init_beliefs(model, X[:, 0])
+            posts = [dj.teacher_smooth(l, tl, f, X[:, :w + 1], A[:, :w])[0] for l, tl, f in zip(ls, teacher_log_T, lf)]
+            logs_T = [l.log_T() for l in ls]
+            lp = [[], []]; lq = [[], []]
+            for t in range(w):
+                new = []
+                for k, (l, f, lT) in enumerate(zip(ls, lf, logs_T)):
+                    pred, nf = dj.filter_step(l, f, A[:, t], X[:, t + 1], lT)
+                    lp[k].append(pred); lq[k].append(posts[k][t + 1]); new.append(nf)
+                lf = new
+        lp = [torch.cat(v) for v in lp]; lq = [torch.cat(v) for v in lq]
+        xs = X[:, 1:w + 1].T.reshape(-1)
+        M = [li.obs_matrix(l.clone_obs, l.obs_mask.shape[0]) for l in ls]
+        fn = li.loss_function(config.interaction, config.temperature, *M)
+        for side in ("student", "teacher"):
+            out[f"contextual_{side}"] = cc.contextual_dependence(fn, lp[0], lp[1], lq[0], lq[1], ls[1].clone_obs, xs, 0, side)
+        out["cross_gradient_dependence"] = dj.cross_gradient_dependence(model, x, a, config, segment_length=config.segment_length)
+        return out
+    return probe
 
 
 def run_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, walks, gt, protocol, positions):
@@ -50,7 +96,8 @@ def run_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, 
         model = dc.DeepCSCG(arm, n_obs, 4, seed, mono_clones=capacity["gt_clones"],
                             expert_clones=[capacity["expert_clones"]] * 2)
         config = dj.JepaConfig(**jepa)
-        history, teacher = dj.train_jepa(model, x, a, config)
+        probe = make_probe(x, a, config, config.window) if config.objective == "logint" else None
+        history, teacher = dj.train_jepa(model, x, a, config, probe=probe, probe_every=PROBE_EVERY if probe else None)
         dependence = dj.cross_gradient_dependence(model, x, a, config, segment_length=config.segment_length)
         started = time.perf_counter()
         row, tensors, spatial = runner.evaluate(model, walks, gt, protocol, positions)
@@ -63,6 +110,7 @@ def run_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, 
                    adam_steps=last["adam_steps"], learning_rate=config.learning_rate, epochs=config.epochs,
                    teacher_half_life=config.teacher_half_life, teacher_lookahead=config.teacher_lookahead,
                    window=config.window, cross_gradient_dependence=dependence,
+                   interaction=config.interaction, temperature=config.temperature,
                    **{k: v for k, v in last.items() if (k.startswith("train_") and k != "train_seconds") or k.startswith("grad_")},
                    final_transition_row_entropy=last["transition_row_entropy"],
                    final_effective_clone_fraction=last["effective_clone_fraction"],
@@ -102,13 +150,17 @@ def main():
     p.add_argument("--walk-length", type=int, default=500)
     p.add_argument("--evaluation-seed", type=int, default=10000)
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--temperature-match", type=Path, help="JSON {level: {seed: {arm: tau}}} for the jepa_temp arms")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    tau_match = json.loads(args.temperature_match.read_text()) if args.temperature_match else {}
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     eval_rand_prob = args.rand_prob if args.eval_rand_prob is None else args.eval_rand_prob
     implementation = {name: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for name, path in dict(
         algorithm="src/mercury_runs/algorithms/cscg/deep_cscg.py", jepa="src/mercury_runs/algorithms/cscg/deep_cscg_jepa.py",
         runner="scripts/run_deep_cscg_jepa_experiment.py").items()}
+    if any(a.startswith(("jepa_logint", "jepa_temp")) for a in args.arms):
+        implementation["logint"] = hashlib.sha256((ROOT / "src/mercury_runs/algorithms/cscg/deep_cscg_logint.py").read_bytes()).hexdigest()
     manifest = dict(levels=args.levels, seeds=args.seeds, steps=args.steps, arms=args.arms, epochs=args.epochs,
                     window=args.window, segment_length=args.segment_length, learning_rate=args.learning_rate,
                     teacher_half_life=args.teacher_half_life, teacher_lookahead=args.teacher_lookahead,
@@ -120,7 +172,7 @@ def main():
     path = output / "experiment.json"
     if path.exists():
         saved = json.loads(path.read_text())
-        keep = lambda m: {k: v for k, v in m.items() if k not in ("seeds", "steps", "arms", "levels")}
+        keep = lambda m: {k: v for k, v in m.items() if k not in ("seeds", "steps", "arms", "levels", "implementation")}
         if keep(saved) != keep(manifest):
             raise ValueError("Output directory holds a different experiment; use a fresh --output")
     runner.write_json(path, manifest)
@@ -158,6 +210,14 @@ def main():
                     jepa = dict(objective=JEPA_ARMS[name][1], window=args.window, segment_length=args.segment_length,
                                 epochs=args.epochs, learning_rate=args.learning_rate,
                                 teacher_half_life=args.teacher_half_life, teacher_lookahead=args.teacher_lookahead)
+                    if name.startswith("jepa_logint"):
+                        jepa["interaction"] = interaction_of(name)
+                    if name.startswith("jepa_temp"):
+                        try:
+                            jepa["temperature"] = float(tau_match[str(level)][str(seed)][name])
+                        except KeyError:
+                            print(f"skip (no matched temperature) level={level} seed={seed} {name}", flush=True)
+                            continue
                     tasks.append((output / f"level={level}" / f"seed={seed}" / f"steps={steps}" / name, level, seed, steps,
                                   name, jepa, (stream_x, stream_a), capacity, len(vocabulary), indexed, gt, protocol,
                                   positions))

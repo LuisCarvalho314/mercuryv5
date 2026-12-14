@@ -14,6 +14,8 @@ C(x); p_k = f_k T_k[a_t] over all clones; ptilde_k = p_k restricted to C(x) and 
   unrestricted  KL(q1 (x) q2 || p1 (x) p2)            = sum_k [KL(q_k || ptilde_k) - log p_k(x)]
   compatible    KL(q1 (x) q2 || M (p1 (x) p2) / Z)    = sum_k KL(q_k || ptilde_k) - log p_PoE(x)
                 with M_ij = 1[e1(i) = e2(j)], Z = sum_o p1(o) p2(o), p_PoE(x) = p1(x) p2(x) / Z.
+  logint        KL(F(q1, q2) || F(p1, p2)),  F = multiplicative log-space composition with fixed interaction
+                lambda and temperature tau (deep_cscg_logint); lambda = 0, tau = 1 is 'unrestricted'.
 
 The teacher joint is a product q1 (x) q2 on C(x) x C(x) (experts filter independently given the
 observations), so the teacher contributes no cross-expert coupling. The unrestricted objective is
@@ -33,7 +35,7 @@ import torch
 
 from .deep_cscg import DeepCSCG, Layer, NumericalInstabilityError, segments
 
-OBJECTIVES = ("mono", "unrestricted", "compatible")
+OBJECTIVES = ("mono", "unrestricted", "compatible", "logint")
 
 
 @dataclass(frozen=True)
@@ -47,10 +49,16 @@ class JepaConfig:
     epsilon: float = 1e-7
     teacher_half_life: float = 40.0   # in optimiser steps (established half-life 40, one update per step)
     teacher_lookahead: int = 39       # extra observations the teacher smooths beyond each window
+    interaction: float = 0.           # lambda of the 'logint' composition (fixed)
+    temperature: float = 1.           # tau of the 'logint' composition (fixed; < 1 sharpens)
 
     def __post_init__(self):
         if self.objective not in OBJECTIVES:
             raise ValueError(f"objective must be one of {OBJECTIVES}")
+        if self.interaction < 0 or self.temperature <= 0:
+            raise ValueError("Require interaction >= 0 and temperature > 0")
+        if self.objective != "logint" and (self.interaction or self.temperature != 1.):
+            raise ValueError("interaction / temperature apply to the 'logint' objective only")
         if self.teacher_half_life <= 0 or self.teacher_lookahead < 0:
             raise ValueError("Require a positive half-life and nonnegative lookahead")
 
@@ -91,12 +99,25 @@ def teacher_smooth(layer, log_T, log_h, X, A):
 
 
 # --------------------------------------------------------------------------- objective
-def transition_terms(student_layers, log_preds, log_q, x_next, objective):
+def transition_terms(student_layers, log_preds, log_q, x_next, objective, interaction=0., temperature=1.):
     """Loss and its decomposition for one transition of a batch.
 
     log_preds[k]: student log p_k over all clones [B, N_k]; log_q[k]: teacher log posterior [B, N_k]
     (-inf off C(x_next)). Returns dict of [B] tensors."""
     rows = torch.arange(x_next.shape[0])
+    if objective == "logint":
+        from .deep_cscg_logint import logint_terms, obs_matrix
+        M1, M2 = (obs_matrix(layer.clone_obs, layer.obs_mask.shape[0]) for layer in student_layers)
+        out = logint_terms(log_preds[0], log_preds[1], log_q[0], log_q[1], x_next, interaction, temperature, M1, M2)
+        from . import deep_cscg_logint
+        if not deep_cscg_logint.DIAGNOSTICS:
+            return out
+        with torch.no_grad():
+            for k, (layer, lp) in enumerate(zip(student_layers, log_preds)):
+                out[f"nll_{k + 1}"] = -layer.obs_log_prob(lp)[rows, x_next]
+            joint = student_layers[0].obs_log_prob(log_preds[0]) + student_layers[1].obs_log_prob(log_preds[1])
+            out["nll_poe"] = -(joint[rows, x_next] - torch.logsumexp(joint, dim=-1))
+        return out
     out = {}
     full, latent, nll = [], [], []
     for k, (layer, lp, lq) in enumerate(zip(student_layers, log_preds, log_q)):
@@ -123,7 +144,7 @@ def transition_terms(student_layers, log_preds, log_q, x_next, objective):
     return out
 
 
-def window_loss(model, objective, log_f, teacher_T, log_h, X, A, w0, w1, lookahead):
+def window_loss(model, objective, log_f, teacher_T, log_h, X, A, w0, w1, lookahead, interaction=0., temperature=1.):
     """Student and teacher over one window. Returns (mean loss, terms, new log_f, new log_h, stats)."""
     ls = layers(model)
     B, L = X.shape
@@ -141,7 +162,7 @@ def window_loss(model, objective, log_f, teacher_T, log_h, X, A, w0, w1, lookahe
         for layer, lf, lT in zip(ls, log_f, logs_T):
             lp, nf = filter_step(layer, lf, A[:, t], X[:, t + 1], lT)
             preds.append(lp); new_f.append(nf)
-        terms = transition_terms(ls, preds, [q[t + 1 - w0] for q in log_q], X[:, t + 1], objective)
+        terms = transition_terms(ls, preds, [q[t + 1 - w0] for q in log_q], X[:, t + 1], objective, interaction, temperature)
         total = total + terms["loss"].sum()
         for name, v in terms.items():
             sums[name] = sums.get(name, 0.) + float(v.detach().sum())
@@ -178,8 +199,10 @@ def effective_clones(layer, occupancy):
     return values
 
 
-def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None):
-    """Pure JEPA training. Identical data handling and optimiser to deep_cscg.train; only the loss differs."""
+def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None, probe=None, probe_every=None):
+    """Pure JEPA training. Identical data handling and optimiser to deep_cscg.train; only the loss differs.
+    probe(model, teacher_log_T, X, A) -> dict is called (diagnostic only, no effect on training) before the first
+    epoch and after every probe_every epochs; its output is stored in the history record."""
     check_model(model, config.objective)
     torch.set_num_threads(1)
     x = np.asarray(x, dtype=np.int64); a = np.asarray(a, dtype=np.int64)
@@ -196,6 +219,10 @@ def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None):
         teacher = [layer.log_T().exp().clone() for layer in ls]
     groups = model.parameter_groups()
     history, started, steps = [], time.perf_counter(), 0
+    probes = {}
+    if probe is not None and probe_every:
+        probes[0] = probe(model, [t.log() for t in teacher], X, A)
+        started = time.perf_counter()
     for epoch in range(config.epochs):
         log_f = init_beliefs(model, X[:, 0])
         log_h = [lf.detach().clone() for lf in log_f]
@@ -206,7 +233,8 @@ def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None):
             w1 = min(w0 + config.window, L - 1)
             optimiser.zero_grad()
             loss, sums, log_f, log_h, stats = window_loss(model, config.objective, log_f, [t.log() for t in teacher],
-                                                          log_h, X, A, w0, w1, config.teacher_lookahead)
+                                                          log_h, X, A, w0, w1, config.teacher_lookahead,
+                                                          config.interaction, config.temperature)
             if not torch.isfinite(loss):
                 raise NumericalInstabilityError(f"Nonfinite JEPA loss at epoch {epoch}, window {w0}")
             loss.backward()
@@ -234,6 +262,12 @@ def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None):
                       transition_row_entropy=row_entropy, teacher_student_tv=teacher_gap,
                       effective_clone_fraction=[float(np.mean([e["effective"] / e["clones"] for e in ee])) for ee in eff],
                       **{k: v / windows for k, v in grads.items()})
+        if probe is not None and probe_every and (epoch + 1) % probe_every == 0:
+            probe_started = time.perf_counter()
+            record["probe"] = probe(model, [t.log() for t in teacher], X, A)
+            started += time.perf_counter() - probe_started        # probe time excluded from train_seconds
+        if epoch == 0 and 0 in probes:
+            record["probe_initial"] = probes[0]
         history.append(record)
         if callback:
             callback(record)
@@ -259,7 +293,7 @@ def cross_gradient_dependence(model, x, a, config: JepaConfig, perturbation_seed
         log_f = init_beliefs(model, X[:, 0])
         log_h = [lf.detach() for lf in log_f]
         loss, *_ = window_loss(model, config.objective, log_f, teacher, log_h, X, A, 0, min(window, X.shape[1] - 1),
-                               config.teacher_lookahead)
+                               config.teacher_lookahead, config.interaction, config.temperature)
         loss.backward()
         return ls[0].W.grad.clone()
 

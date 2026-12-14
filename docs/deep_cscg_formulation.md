@@ -534,3 +534,61 @@ no gradient (tested); unfrozen experts receive the composer-NLL gradient through
 given, not discovered; the composer is trained for the established 120 epochs, which is not converged for any arm
 (training NLL still falling at epoch 120; a 4×-epoch diagnostic is reported separately and is not part of the
 pre-registered comparison); the column-expert failures on seeds 0 and 2 are retained (no retrospective selection).
+
+## 15. Multiplicative log-space composition (Factorised CSCG–JEPA, no composer)
+
+Study of a parameter-free, non-separable composition of the two jointly trained full-observation experts
+(`deep_cscg_logint.py`; objective `logint` in `deep_cscg_jepa.py`; arms `jepa_logint_l<λ>`, `jepa_temp_l<λ>`;
+`analysis/deep_cscg_logint_{eval,temperature,benchmark,report}.py`).
+
+**Composition.** With $u=\log p^{(1)}$, $v=\log p^{(2)}$ (expert predictive or posterior distributions over clones),
+$$s_{ij}=\frac{u_i+v_j-\lambda u_iv_j}{\tau},\qquad q_{ij}=\frac{e^{s_{ij}}}{\sum_{kl}e^{s_{kl}}},
+\qquad F_{\lambda,\tau}(p^{(1)},p^{(2)})=q .$$
+$\lambda=0,\tau=1$ gives $q=p^{(1)}\otimes p^{(2)}$ exactly ($\sum p^{(1)}p^{(2)}=1$); $\lambda=0,\tau<1$ is the
+factorisable temperature control. A structural zero (log-probability at the finite mask value) removes every pair
+containing it (score $-\infty$); products of two masked values are never formed.
+
+**What the interaction favours.** For $\tau=1$,
+$$q(j\mid i)\propto \big(p^{(2)}_j\big)^{1-\lambda u_i},\qquad q(i\mid j)\propto \big(p^{(1)}_i\big)^{1-\lambda v_j},$$
+and $1-\lambda u_i\ge 1$. Each expert's distribution is tempered (sharpened) by an exponent that grows with the
+*improbability* of the partner state; a certain partner state ($u_i=0$) leaves it unchanged. The induced dependence
+$I_q(Z_1;Z_2)=\mathrm{KL}(q\,\|\,q_1\otimes q_2)>0$ is a function of the two confidence profiles only — it does not
+refer to clone identity or context — and the coupled marginals are sharper than the experts'
+($q_1(i)\propto p^{(1)}_i\sum_j (p^{(2)}_j)^{1-\lambda u_i}$, the sum decreasing in $-u_i$). Statistical dependence
+therefore need not mean complementary contextual representation.
+
+**Objective.** Pure JEPA, $\mathcal L=\mathrm{KL}\big(\mathrm{sg}[F(b^{(1),T}_{t+1},b^{(2),T}_{t+1})]\,\big\|\,
+F(p^{(1),S}_{t+1},p^{(2),S}_{t+1})\big)$ with the existing EMA teacher (long-context smoothing) and causal student
+($p^{(k),S}_{t+1}=T_k^{a_t\top}b^{(k),S}_t$, no $x_{t+1}$), evaluated on the teacher's support (unrestricted joint
+support for the student). Gradients ($\tau=1$; $q^S,q^T$ student and teacher couplings):
+$$\frac{\partial\mathcal L}{\partial s_{ij}}=q^S_{ij}-q^T_{ij},\qquad
+\frac{\partial\mathcal L}{\partial u_i}=\sum_j (q^S_{ij}-q^T_{ij})(1-\lambda v_j),$$
+$$\frac{\partial^2\mathcal L}{\partial u_i\partial v_j}=-\lambda(q^S_{ij}-q^T_{ij})
++\sum_{l}\frac{\partial q^S_{il}}{\partial v_j}(1-\lambda v_l) .$$
+The score $s$ is non-separable whenever $\lambda\ne0$ ($\partial^2 s_{ij}/\partial u_i\partial v_j=-\lambda$); the
+objective is non-separable because the gradient reaching expert 1 depends on expert 2's whole log-distribution
+through both the $(1-\lambda v_j)$ weights and the shared normaliser in $q^S$. At $\lambda=0$ the gradient is
+$p^{(1)}-q^{(1),T}$ (independent of expert 2). The normaliser's mixed term $-p^{(1)}_ip^{(2)}_j$ at $\lambda=0$ is
+orthogonal to the tangent space of normalised distributions, so the parameter gradients equal those of the
+unrestricted product objective exactly (tested: loss, gradients and trajectories to $10^{-12}$; trained level-23
+tensors to $\sim10^{-14}$). At teacher = student the gradient vanishes for every $\lambda$, so coupling is tested
+away from that point.
+
+**Observation readout.** The coupled joint puts mass on incompatible pairs; held-out NLL uses its
+compatibility-conditioned readout $p(x)\propto\sum_{i,j\in C(x)}q_{ij}$, which is the product-of-experts readout at
+$\lambda=0$.
+
+**Dynamics versus readout.** The experts still define the independent operator $T_1^a\otimes T_2^a$ (and its
+compatibility-conditioned version), but $F$ is applied to beliefs, not to the operator: the coupled distribution is
+not propagated by any fixed joint Markov matrix. Native open-loop prediction propagates each expert through $T_k$
+and composes at the horizon; transition metrics of the coupled beliefs use their empirical (calibration) operator and
+are reported separately from those of the independent operator.
+
+**Temperature control.** For each trained $\lambda$ arm, $\tau$ is chosen (bisection) so that the tempered
+factorisable product of that model's own one-step predictions on its training trajectory has the same mean entropy
+as $F_\lambda$ of those predictions; the control is then trained from the same initialisation. Only training data are
+used.
+
+**Protocol.** Level 22 validation (p = 0.3, N = 2000); level 23, p = 0.8, N = 5000, seeds 0–2, established optimiser,
+TBPTT, EMA teacher and evaluation walks; arms A (`jepa_unrestricted`) and B (`jepa_compatible`) reused from
+`deep_cscg_jepa_l23_v1` after verifying that $\lambda=0$ reproduces A.
