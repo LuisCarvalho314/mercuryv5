@@ -63,7 +63,10 @@ def round_robin(counts_clones, counts_protos):
 
 class Composer(torch.nn.Module):
     def __init__(self, kind, obs1, obs2, n_obs, n_actions, seed, *, clone_counts=None, proto_counts=None,
-                 n_protos=None, n_clones=None, sigma2=0.5, pseudocount=0.002):
+                 n_protos=None, n_clones=None, sigma2=0.5, pseudocount=0.002, compat=None):
+        """compat: optional pair of boolean [n_obs, N_k] matrices, compat_k[x, j] = expert k's clone j can be
+        active under raw observation x. Default: o_k(j) = x (experts over the raw vocabulary); factorised
+        experts over their own sensory channels pass their channel compatibility."""
         super().__init__()
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
@@ -71,6 +74,10 @@ class Composer(torch.nn.Module):
         obs1, obs2 = np.asarray(obs1), np.asarray(obs2)
         self.n1, self.n2 = len(obs1), len(obs2)
         self.register_buffer("obs1", torch.as_tensor(obs1)); self.register_buffer("obs2", torch.as_tensor(obs2))
+        default = compat is None
+        if default:
+            compat = tuple(np.arange(n_obs)[:, None] == o[None] for o in (obs1, obs2))
+        compat = tuple(np.asarray(c, dtype=bool) for c in compat)
         if kind == "pair_product":
             pairs = compatible_pairs(obs1, obs2)
             self.register_buffer("pairs", torch.as_tensor(pairs))
@@ -94,18 +101,27 @@ class Composer(torch.nn.Module):
         self.register_buffer("obs_mask", torch.as_tensor(mask))                 # [n_obs, K]
         self.W = torch.nn.Parameter(torch.as_tensor(initial_logits([seed, 0], n_actions, self.K, pseudocount)))
         if kind == "gaussian_obs_prod":
-            pairs = compatible_pairs(obs1, obs2)
+            if default:
+                pairs = compatible_pairs(obs1, obs2); pair_obs = obs1[pairs[:, 0]]
+            else:     # every (i, j) jointly compatible with some raw observation, ordered by observation, i, j
+                pairs, pair_obs = [], []
+                for x in range(n_obs):
+                    for i in np.flatnonzero(compat[0][x]):
+                        for j in np.flatnonzero(compat[1][x]):
+                            pairs.append((i, j)); pair_obs.append(x)
+                pairs, pair_obs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2), np.asarray(pair_obs)
+                if len({tuple(q) for q in pairs.tolist()}) != len(pairs):
+                    raise ValueError("a clone pair is compatible with several raw observations")
             self.register_buffer("pairs", torch.as_tensor(pairs))
-            pair_obs = obs1[pairs[:, 0]]
             self.register_buffer("mask_mu", torch.as_tensor(np.where(proto_obs[:, None] == pair_obs[None], 0., NEG_INF)))
             self.theta = torch.nn.Parameter(torch.as_tensor(
                 np.log(np.random.RandomState([seed, 4]).rand(self.P, len(pairs)) + pseudocount)))
         elif kind != "pair_product":
-            def block_mask(obs):
+            def block_mask(k):
                 if kind == "gaussian_free":
-                    return np.zeros((self.P, len(obs)))
-                return np.where(proto_obs[:, None] == obs[None], 0., NEG_INF)
-            self.register_buffer("mask_mu", torch.as_tensor(np.concatenate([block_mask(obs1), block_mask(obs2)], 1)))
+                    return np.zeros((self.P, compat[k].shape[1]))
+                return np.where(compat[k][proto_obs], 0., NEG_INF)
+            self.register_buffer("mask_mu", torch.as_tensor(np.concatenate([block_mask(0), block_mask(1)], 1)))
             self.theta = torch.nn.Parameter(torch.as_tensor(
                 np.log(np.random.RandomState([seed, 4]).rand(self.P, self.n1 + self.n2) + pseudocount)))
 
@@ -194,8 +210,24 @@ class ComposerModel(torch.nn.Module):
     def experts(self):
         return self.experts_model.experts
 
+    def init_expert_beliefs(self, x0):
+        return init_beliefs(self.experts_model, x0)
+
+    def expert_filter(self, x, a):
+        from .deep_cscg import filter_walk
+        return filter_walk(self.experts_model, x, a)
+
+    @property
+    def experts_trainable(self):
+        return not self.fixed_experts and not getattr(self, "frozen_experts", False)
+
+    def set_frozen(self, frozen):
+        self.frozen_experts = bool(frozen)
+        for e in self.experts:
+            e.W.requires_grad_(not frozen)
+
     def parameter_groups(self):
-        g = {} if self.fixed_experts else {f"expert{k + 1}": [e.W] for k, e in enumerate(self.experts)}
+        g = {f"expert{k + 1}": [e.W] for k, e in enumerate(self.experts)} if self.experts_trainable else {}
         g["composer_transition"] = [self.composer.W]
         if self.composer.continuous:
             g["prototypes"] = [self.composer.theta]
@@ -347,9 +379,13 @@ def prototype_statistics(comp, mu=None):
     return out
 
 
-def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None, objective="jepa"):
+def train_composer(model, x, a, config: JepaConfig, callback=None, objective="jepa", unfreeze_epoch=None,
+                   snapshot_every=None, alignment=False):
     """objective 'jepa' (EMA teacher, latent KL) or 'nll' (causal next-observation NLL; no teacher). The
-    optimiser, windows, segments, epochs and detaching are identical. Returns (history, teacher or None)."""
+    optimiser, windows, segments, epochs and detaching are identical. Returns (history, teacher or None).
+    Frozen experts (model.set_frozen(True)) receive no gradient; unfreeze_epoch unfreezes them at that epoch
+    (predefined). snapshot_every records expert transition tensors; alignment records the cosine between the
+    composer-mediated gradient on each expert and that expert's own channel-NLL gradient (diagnostic only)."""
     if objective not in ("jepa", "nll"):
         raise ValueError("objective must be 'jepa' or 'nll'")
     jepa = objective == "jepa"
@@ -360,6 +396,8 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
     spans = segments(len(x), config.segment_length)
     X = torch.as_tensor(np.stack([x[s:e] for s, e in spans])); A = torch.as_tensor(np.stack([a[s:e - 1] for s, e in spans]))
     L = X.shape[1]
+    if unfreeze_epoch is not None and not getattr(model, "frozen_experts", False):
+        raise ValueError("unfreeze_epoch requires frozen experts at the start")
     ls, comp = list(model.experts), model.composer
     optimiser = torch.optim.Adam(model.parameters(), lr=config.learning_rate, betas=config.betas, eps=config.epsilon)
     tau = 2 ** (-1 / config.teacher_half_life)
@@ -368,7 +406,12 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
     groups = model.parameter_groups()
     history, started, steps = [], time.perf_counter(), 0
     for epoch in range(config.epochs):
-        log_f = init_beliefs(model.experts_model, X[:, 0])
+        unfrozen_at_step = None
+        if unfreeze_epoch is not None and epoch == unfreeze_epoch:
+            model.set_frozen(False)
+            groups = model.parameter_groups()
+            unfrozen_at_step = steps
+        log_f = model.init_expert_beliefs(X[:, 0])
         if model.fixed_experts:
             log_f = [observation_only(layer, X[:, 0]) for layer in ls]
         with torch.no_grad():
@@ -428,7 +471,14 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
                       effective_clone_fraction=[float(np.mean([e["effective"] / e["clones"] for e in ee])) for ee in eff],
                       composer_utilisation=(within_class_utilisation(comp.clone_obs, occ_c) if comp.kind != "gaussian_free"
                                             else within_class_utilisation(np.zeros(comp.K, int), occ_c)),
-                      **pstats, **{k: v / windows for k, v in grads.items()})
+                      **pstats, **{k: v / windows for k, v in grads.items()},
+                      experts_trainable=model.experts_trainable)
+        if unfrozen_at_step is not None:
+            record["unfrozen_at_step"] = unfrozen_at_step
+        if snapshot_every and ((epoch + 1) % snapshot_every == 0 or epoch == 0):
+            record["expert_T"] = [layer.log_T().exp().detach().numpy().tolist() for layer in ls]
+        if alignment and model.experts_trainable and hasattr(model, "expert_channel_nll"):
+            record.update(gradient_alignment(model, X, A, config.window))
         history.append(record)
         if callback:
             callback(record)
@@ -452,9 +502,8 @@ def composer_walk(model: ComposerModel, x, a, lesion=(), params=None):
     """Full Deep-CSCG causal inference on one walk. Returns composer filtered beliefs [T, K], composer
     one-step predictions [T-1, K], log p^c(x_{t+1}) (raw-anchored kinds) and expert filtered beliefs.
     lesion: experts whose filtered beliefs are replaced by observation-compatible uniform beliefs."""
-    from .deep_cscg import filter_walk
     comp = model.composer; params = params or comp.params()
-    f = filter_walk(model.experts_model, x, a)
+    f = model.expert_filter(x, a)
     H = []
     for k, e in enumerate(model.experts):
         b = torch.as_tensor(f["expert_beliefs"][k])
@@ -551,6 +600,31 @@ def trained_dependence(model: ComposerModel, walks, teacher_composer=None, steps
     student = comp.params()
     return contextual_dependence(comp, student, H1, H2, X, A, log_q[1:], comp.init(H1[:, 0], H2[:, 0], X[:, 0], student),
                                  model.experts[1].clone_obs, seed, objective)
+
+
+def gradient_alignment(model, X, A, window):
+    """Cosine between the composer-NLL gradient and each expert's own channel-NLL gradient on the expert's
+    transition logits, over the first window of every segment from the initial beliefs (diagnostic only)."""
+    comp = model.composer
+    out = {}
+    def grads(loss_fn):
+        model.zero_grad()
+        loss_fn().backward()
+        g = [e.W.grad.detach().clone() for e in model.experts]
+        model.zero_grad()
+        return g
+    w1 = min(window, A.shape[1])
+    def composer_loss():
+        lf = model.init_expert_beliefs(X[:, 0])
+        lc = comp.init(lf[0], lf[1], X[:, 0], comp.params())
+        return nll_window_loss(model, lf, lc, X, A, 0, w1)[0]
+    gc = grads(composer_loss)
+    ge = grads(lambda: model.expert_channel_nll(X[:, :w1 + 1], A[:, :w1]))
+    for k, (u, v) in enumerate(zip(gc, ge)):
+        nu, nv = float(u.norm()), float(v.norm())
+        out[f"alignment_expert{k + 1}"] = float((u * v).sum()) / (nu * nv) if nu > 0 and nv > 0 else None
+        out[f"composer_grad_norm_expert{k + 1}"] = nu; out[f"own_grad_norm_expert{k + 1}"] = nv
+    return out
 
 
 # --------------------------------------------------------------------------- evidence versus transition prior

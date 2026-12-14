@@ -481,3 +481,56 @@ Full findings are in `results/diagnostics/deep_cscg_pcomposer_l23_v1/report_N500
 * **Matched bandwidth (σ² = 0.0346) makes the composer depend strongly on the experts and degrades it:** action TV 0.82, worse than its own observation-only control.
 * **Full-stack open loop** nearly matches composer-only at σ² = 0.5, but never exceeds it.
 * **Conclusion.** Additive evidence is not the cause of the failure.
+
+## 14. Pretrained factorised row and column experts
+
+Diagnostic study isolating dynamical representation learning from composition
+(`deep_cscg_factor.py`, `run_deep_cscg_factor_experiment.py`, `analysis/deep_cscg_factor_eval.py`,
+`analysis/deep_cscg_factor_report.py`, `analysis/deep_cscg_factor_pretrain_diag.py`).
+
+**Sensory channels.** In the open rectangles (levels 22, 23) the raw observation is the wall pattern
+$x=(N,E,S,W)$ (1 = open). Two channels are projected from it:
+$r(x)\in\{0,1,2\}$ = north boundary ($N=0$), interior, south boundary ($S=0$);
+$c(x)\in\{0,1,2\}$ = west boundary ($W=0$), interior, east boundary ($E=0$).
+No cell has walls on both sides of an axis, and $x\mapsto(r(x),c(x))$ is a bijection onto the 9 raw classes.
+
+**Experts.** Expert $k$ is a grad-CSCG over its channel vocabulary with clone emission $o_k(j)\in\{0,1,2\}$ and
+one clone per distinct coordinate carrying that class (level 23: row $[1,3,1]$, column $[1,6,1]$; level 22:
+$[1,1,1]$, $[1,2,1]$). Its observation mask is indexed by the raw observation,
+$M_k[x,j]=0$ iff $o_k(j)=\mathrm{ch}_k(x)$, so filtering is unchanged:
+$b_{k,t+1}\propto \big(T_k^{a_t\top} b_{k,t}\big)\odot \exp M_k[x_{t+1}]$. All four actions act on both experts.
+
+**Pretraining.** Each expert alone minimises the established causal next-observation NLL on its channel projection
+$\mathrm{ch}_k(x_{1:N})$ of the same $N$-step trajectory (same windows, segments, optimiser, 120 epochs), from the
+logits used by the random-expert arm ($[\text{seed},k]$). No coordinates, states, transitions or labels are used.
+
+**Joint expert model (no composer).** $b_t=b_{\text{row},t}\otimes b_{\text{col},t}$,
+$T^a=T^a_{\text{row}}\otimes T^a_{\text{col}}$ (40 joint states from 13 clones at level 23). Observation readout
+$$p(x_{t+1}=x)=p_{\text{row}}(r(x))\,p_{\text{col}}(c(x)),\qquad
+p_k(o)=\sum_{j:o_k(j)=o}\big(T_k^{a_t\top}b_{k,t}\big)_j .$$
+Because the channel map is a bijection this is normalised over the raw vocabulary and equals the marginal of the
+Kronecker prediction over joint states compatible with $x$ (tested); the same-observation mask and the
+product-of-experts renormalisation of §§4–13 (experts over the *same* vocabulary) do not apply.
+
+**Oracle experts.** $T_{\text{row}}^a[u,v]$ = probability of row $v$ after action $a$ from row $u$ (averaged over the
+cells of row $u$; exact here), and likewise for columns; $T_{\text{row}}\otimes T_{\text{col}}=T_{\text{cell}}$
+exactly (tested). The oracle experts are filtered causally from observations; ground-truth position is never used.
+
+**Composer.** Unchanged (§§12–13): 40 clones, 23 Gaussian prototypes ($\sigma^2=0.5$), deterministic
+clone→prototype map, full-observation anchoring, action-conditioned $T$, causal filtering, NLL objective only.
+Expert compatibility is passed explicitly as $C_k[x,j]=\mathbb 1[o_k(j)=\mathrm{ch}_k(x)]$:
+concatenation prototypes for raw class $x$ live on $\{j:C_1[x,j]\}\times\{j:C_2[x,j]\}$ blocks;
+product input uses every pair $(i,j)$ with $C_1[x,i]C_2[x,j]=1$ for some $x$ — 40 pairs, one per cell — and is
+tested equal to the full Cartesian product of beliefs. With the default compatibility ($o_k(j)=x$) the earlier
+composers are reproduced exactly.
+
+**Arms.** A random experts end to end; A2 same with 2× epochs (optimisation-budget control); B pretrained frozen;
+C pretrained end to end; D pretrained, frozen for epochs 1–60 then unfrozen (fixed in advance); E oracle frozen;
+F observation-only experts; each with concatenation and product input; plus a monolith parameter-matched to the
+factor composer (41 clones, 6,724 parameters vs. 6,903 total for the concatenation composer). Frozen experts receive
+no gradient (tested); unfrozen experts receive the composer-NLL gradient through expert filtering only.
+
+**Limitations.** Three seeds; one environment in which cell dynamics factorise exactly; the sensory factorisation is
+given, not discovered; the composer is trained for the established 120 epochs, which is not converged for any arm
+(training NLL still falling at epoch 120; a 4×-epoch diagnostic is reported separately and is not part of the
+pre-registered comparison); the column-expert failures on seeds 0 and 2 are retained (no retrospective selection).

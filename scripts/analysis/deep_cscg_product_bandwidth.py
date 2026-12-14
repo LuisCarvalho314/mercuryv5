@@ -60,7 +60,7 @@ def statistics(model, x, a, seed, n_pairs=20000):
     spans = dc.segments(len(x), 500)
     X = torch.as_tensor(np.stack([x[s:e] for s, e in spans])); A = torch.as_tensor(np.stack([a[s:e - 1] for s, e in spans]))
     model.zero_grad()
-    log_f = dj.init_beliefs(model.experts_model, X[:, 0])
+    log_f = model.init_expert_beliefs(X[:, 0])
     log_c = comp.init(log_f[0], log_f[1], X[:, 0], comp.params())
     cp.nll_window_loss(model, log_f, log_c, X, A, 0, 40)[0].backward()
     for g, ps in model.parameter_groups().items():
