@@ -49,7 +49,8 @@ from mercury_runs.infrastructure.paper_precision import (  # noqa: E402
 
 LN2 = np.log(2)
 HORIZONS = (1, 2, 4, 8)
-ABSTRACTIONS = ("row", "col", "horizontal_boundary_distance", "vertical_boundary_distance")
+ABSTRACTIONS = ("row", "col", "horizontal_boundary_distance", "vertical_boundary_distance", "corner_region",
+                "corner_distance")
 BURN_IN = 10
 
 

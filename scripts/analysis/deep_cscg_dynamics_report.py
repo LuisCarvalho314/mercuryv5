@@ -31,7 +31,8 @@ REPS = [  # (label, arm, representation prefix)
 ]
 EXPERT_ARMS = ["readout_linear", "readout_product", "product"]
 ARM_LABEL = {"readout_linear": "Linear readout", "readout_product": "Product readout", "product": "Product+output"}
-ABSTRACTIONS = ["row", "col", "horizontal_boundary_distance", "vertical_boundary_distance"]
+ABSTRACTIONS = ["row", "col", "horizontal_boundary_distance", "vertical_boundary_distance", "corner_region",
+                "corner_distance"]
 
 
 def ci(v):
@@ -191,7 +192,7 @@ def section_experts(df, lines):
     amb = {a: df[f"{a}_irreducible_ambiguity_tv"].dropna().iloc[0] for a in ABSTRACTIONS if f"{a}_irreducible_ambiguity_tv" in df}
     lines.append("Irreducible ambiguity TV of each abstraction under test occupancy: " +
                  ", ".join(f"{k} {v:.3f}" for k, v in amb.items()) + "\n")
-    lines += ["| arm | seed | expert | best | info row / col / hdist / vdist | row TV analytical / emp-hard / emp-soft | row TV by action N,E,S,W (analytical) | row E/W preservation | col TV analytical | col N/S preservation |",
+    lines += ["| arm | seed | expert | best | info row / col / hdist / vdist / corner region / corner dist | row TV analytical / emp-hard / emp-soft | row TV by action N,E,S,W (analytical) | row E/W preservation | col TV analytical | col N/S preservation |",
               "| --- | ---: | --- | --- | --- | --- | --- | ---: | ---: | ---: |"]
     for arm in EXPERT_ARMS:
         for _, r in df[df.arm == arm].sort_values("seed").iterrows():

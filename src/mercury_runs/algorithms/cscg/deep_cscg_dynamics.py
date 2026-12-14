@@ -50,8 +50,14 @@ def abstraction_labels(positions):
         return np.where(v == v.min(), 0, np.where(v == v.max(), 1, 2))
     def distance(v):
         return np.minimum(v - v.min(), v.max() - v)
+    def side(v):   # 0 = near the low wall, 1 = near the high wall, 2 = exactly central (odd extent)
+        mid = (v.min() + v.max()) / 2
+        return np.where(v < mid, 0, np.where(v > mid, 1, 2))
+    corner_region = np.unique(side(r) * 3 + side(c), return_inverse=True)[1]
+    corner_distance = np.minimum(r - r.min(), r.max() - r) + np.minimum(c - c.min(), c.max() - c)
     return dict(row=np.unique(r, return_inverse=True)[1], col=np.unique(c, return_inverse=True)[1],
                 horizontal_boundary_distance=distance(r), vertical_boundary_distance=distance(c),
+                corner_region=corner_region, corner_distance=corner_distance,
                 horizontal_boundary=proximity(r), vertical_boundary=proximity(c))
 
 
