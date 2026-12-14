@@ -93,7 +93,8 @@ def section_mass(df, lines):
             lines.append(f"| {ARM_LABEL[arm]} | {kind} | " + " | ".join(cells) + f" | {counts} |")
 
 
-CELL_METRICS = [("canonical_action_tv", "TV (existing protocol)"), ("canonical_nonself_tv", "non-self TV (existing)"),
+CELL_METRICS = [("canonical_action_tv", "TV (established protocol)"), ("canonical_nonself_tv", "non-self TV"),
+                ("canonical_edge_f1", "edge F1"),
                 ("heldout_hard_tv", "TV, held-out hard alignment"), ("soft_tv", "TV, soft projection"),
                 ("soft_unmatched_mass", "unmatched mass (soft)"), ("canonical_purity", "purity"),
                 ("canonical_node_recall", "concentration (latent recall)"), ("canonical_clone_utilisation", "state utilisation"),
@@ -102,9 +103,10 @@ CELL_METRICS = [("canonical_action_tv", "TV (existing protocol)"), ("canonical_n
 
 def section_cells(df, lines):
     lines += ["\n## 2. Cell-level metrics of every representation (analytical tensors)\n",
-              "Existing protocol: hard alignment fitted on the test walks themselves (canonical evaluator). Held-out hard: "
-              "argmax alignment fitted on separate calibration walks. Soft: projection through P(cell | latent) from "
-              "calibration walks; unseen latent states count as unmatched. Seed mean ± 95% t-interval (n = 10).\n"]
+              "Primary: the established canonical protocol (evaluate_transition_structure_canonical on the held-out "
+              "evaluation walks: hard argmax alignment, occupancy-weighted action TV, unaligned targets to ⊥). "
+              "Sensitivity columns only: alignment fitted on separate calibration walks (hard), and soft projection "
+              "through calibration P(cell | latent). Seed mean ± 95% t-interval (n = 10).\n"]
     header = "| representation | NLL (bits) | " + " | ".join(lbl for _, lbl in CELL_METRICS) + " |"
     lines += [header, "|" + " --- |" * (2 + len(CELL_METRICS))]
     for label, arm, rep in REPS:
@@ -126,12 +128,12 @@ def section_cells(df, lines):
             continue
         lines.append(f"| {label} | {fmt(part[f'{rep}_analytical_canonical_action_tv'] - part[f'{rep}_analytical_heldout_hard_tv'])} | "
                      f"{fmt(part[f'{rep}_analytical_canonical_action_tv'] - part[f'{rep}_analytical_soft_tv'])} |")
-    lines += ["\n### 2c. Per-seed TV (soft projection, analytical)\n",
+    lines += ["\n### 2c. Per-seed TV (established protocol, analytical)\n",
               "| representation | " + " | ".join(f"s{s}" for s in sorted(df.seed.unique())) + " |",
               "|" + " --- |" * (1 + df.seed.nunique())]
     for label, arm, rep in REPS[:9]:
         part = df[df.arm == arm].set_index("seed")
-        key = f"{rep}_analytical_soft_tv"
+        key = f"{rep}_analytical_canonical_action_tv"
         if key in part:
             lines.append(f"| {label} | " + " | ".join(f"{part[key].get(s, np.nan):.3f}" for s in sorted(df.seed.unique())) + " |")
 
@@ -150,8 +152,9 @@ def section_paired(df, lines):
         ("Product+output joint-cond vs product readout joint-cond", "product", "joint_cond", "readout_product", "joint_cond"),
         ("Joint-cond vs joint-raw (product readout)", "readout_product", "joint_cond", "readout_product", "joint_raw"),
     ]
-    metrics = [("analytical_soft_tv", True), ("analytical_canonical_action_tv", True), ("analytical_heldout_hard_tv", True),
-               ("analytical_canonical_purity", False), ("open8_position_accuracy", False)]
+    metrics = [("analytical_canonical_action_tv", True), ("analytical_canonical_nonself_tv", True),
+               ("analytical_canonical_purity", False), ("open8_position_accuracy", False),
+               ("analytical_heldout_hard_tv", True), ("analytical_soft_tv", True)]
     for title, a_arm, a_rep, b_arm, b_rep in contrasts:
         for m, low in metrics:
             if m.startswith("open"):
@@ -164,14 +167,14 @@ def section_paired(df, lines):
             if res:
                 lines.append(f"| {title} | {m} | {res} |")
     # Expert combination vs best single expert (soft TV against cells)
-    lines += ["\n**Does combining expert transition matrices beat either expert alone (cells, soft TV)?**\n",
+    lines += ["\n**Does combining expert transition matrices beat either expert alone (cells, established-protocol TV)?**\n",
               "| arm | joint-cond − best expert | better | p |", "| --- | --- | ---: | ---: |"]
     for arm in EXPERT_ARMS:
         part = df[df.arm == arm].set_index("seed")
         if part.empty:
             continue
-        best = np.minimum(part["expert1_analytical_soft_tv"], part["expert2_analytical_soft_tv"])
-        d = (part["joint_cond_analytical_soft_tv"] - best).dropna()
+        best = np.minimum(part["expert1_analytical_canonical_action_tv"], part["expert2_analytical_canonical_action_tv"])
+        d = (part["joint_cond_analytical_canonical_action_tv"] - best).dropna()
         m, h = ci(d)
         p = stats.wilcoxon(d).pvalue if len(d) > 1 and np.any(d != 0) else 1.
         lines.append(f"| {ARM_LABEL[arm]} | {m:+.3f} ± {h:.3f} | {int((d < 0).sum())}/{len(d)} | {p:.3g} |")
@@ -179,8 +182,9 @@ def section_paired(df, lines):
 
 def section_experts(df, lines):
     lines += ["\n## 4. Individual experts against abstract dynamics\n",
-              "Info = I(Z; abstraction | observation) / H(abstraction | observation) on test walks. TV against the "
-              "occupancy-weighted abstract transition model (soft projection through calibration P(value | clone)). "
+              "Info = I(Z; abstraction | observation) / H(abstraction | observation) on test walks. TV: the established "
+              "canonical evaluator with the abstraction value as the true state (hard argmax alignment of expert clones "
+              "to values on the evaluation walks, empirical abstract transitions as ground truth, occupancy-weighted). "
               "Orthogonal preservation = projected probability of keeping the abstract value under actions that never "
               "change it (E/W for rows, N/S for columns); truth = 1. Boundary distances are non-Markov: their "
               "irreducible ambiguity is listed separately and is not expert error.\n"]
@@ -194,11 +198,11 @@ def section_experts(df, lines):
             for k in (1, 2):
                 info = " / ".join("—" if r.get(f"expert{k}_{a}_info_frac") is None or not np.isfinite(r.get(f"expert{k}_{a}_info_frac", np.nan))
                                   else f"{r[f'expert{k}_{a}_info_frac']:.2f}" for a in ABSTRACTIONS)
-                by_action = ", ".join(f"{v:.2f}" for v in r[f"expert{k}_row_analytical_tv_by_action"])
+                by_action = ", ".join(f"{v:.2f}" for v in r[f"expert{k}_row_analytical_canonical_tv_by_action"])
                 lines.append(f"| {ARM_LABEL[arm]} | {r.seed} | {k} | {r[f'expert{k}_best_abstraction']} | {info} | "
-                             f"{r[f'expert{k}_row_analytical_tv']:.3f} / {r[f'expert{k}_row_empirical_hard_tv']:.3f} / {r[f'expert{k}_row_empirical_soft_tv']:.3f} | "
-                             f"{by_action} | {r[f'expert{k}_row_analytical_orthogonal_preservation']:.3f} | "
-                             f"{r[f'expert{k}_col_analytical_tv']:.3f} | {r[f'expert{k}_col_analytical_orthogonal_preservation']:.3f} |")
+                             f"{r[f'expert{k}_row_analytical_canonical_tv']:.3f} / {r[f'expert{k}_row_empirical_hard_canonical_tv']:.3f} / {r[f'expert{k}_row_empirical_soft_canonical_tv']:.3f} | "
+                             f"{by_action} | {r[f'expert{k}_row_analytical_canonical_orthogonal_preservation']:.3f} | "
+                             f"{r[f'expert{k}_col_analytical_canonical_tv']:.3f} | {r[f'expert{k}_col_analytical_canonical_orthogonal_preservation']:.3f} |")
     # Aggregate for the row-specialised expert of each seed vs the other
     lines += ["\n**Row-selective vs other expert (per seed, the expert with the higher row information is 'row expert')**\n",
               "| arm | row expert: row info | row TV analytical | row TV by action N / E / S / W | E/W preservation | other expert: row info | other: row TV |",
@@ -211,9 +215,9 @@ def section_experts(df, lines):
         for _, r in part.iterrows():
             k = 1 if (r["expert1_row_info_frac"] or 0) >= (r["expert2_row_info_frac"] or 0) else 2
             o = 3 - k
-            rows.append(dict(info=r[f"expert{k}_row_info_frac"], tv=r[f"expert{k}_row_analytical_tv"],
-                             by=r[f"expert{k}_row_analytical_tv_by_action"], pres=r[f"expert{k}_row_analytical_orthogonal_preservation"],
-                             oinfo=r[f"expert{o}_row_info_frac"], otv=r[f"expert{o}_row_analytical_tv"]))
+            rows.append(dict(info=r[f"expert{k}_row_info_frac"], tv=r[f"expert{k}_row_analytical_canonical_tv"],
+                             by=r[f"expert{k}_row_analytical_canonical_tv_by_action"], pres=r[f"expert{k}_row_analytical_canonical_orthogonal_preservation"],
+                             oinfo=r[f"expert{o}_row_info_frac"], otv=r[f"expert{o}_row_analytical_canonical_tv"]))
         t = pd.DataFrame(rows)
         by = " / ".join(fmt([b[a] for b in t.by], 2) for a in range(4))
         lines.append(f"| {ARM_LABEL[arm]} | {fmt(t['info'])} | {fmt(t.tv)} | {by} | {fmt(t.pres)} | {fmt(t.oinfo)} | {fmt(t.otv)} |")
@@ -222,7 +226,7 @@ def section_experts(df, lines):
     for arm in EXPERT_ARMS:
         for _, r in df[df.arm == arm].iterrows():
             for k in (1, 2):
-                xs.append(r[f"expert{k}_row_info_frac"]); ys.append(r[f"expert{k}_row_analytical_tv"])
+                xs.append(r[f"expert{k}_row_info_frac"]); ys.append(r[f"expert{k}_row_analytical_canonical_tv"])
     rho, p = stats.spearmanr(xs, ys)
     lines.append(f"\nAcross all {len(xs)} experts: Spearman ρ(row information, row-dynamics TV) = {rho:.2f} (p = {p:.2g}).")
 
@@ -230,7 +234,8 @@ def section_experts(df, lines):
 def section_open_loop(df, lines, horizons=(1, 2, 4, 8)):
     lines += ["\n## 5. Open-loop dynamics (no observation correction)\n",
               "Start from the filtered belief at t ≥ 10, propagate with the true actions only; position decoded through "
-              "the calibration P(cell | latent) map (frozen). Joint raw propagates the experts independently "
+              "the established canonical alignment (argmax latent→cell on the evaluation walks; mass on unaligned "
+              "latents is unmapped). Joint raw propagates the experts independently "
               "(incompatible mass is unmapped); joint conditioned propagates the compatibility-conditioned chain. "
               "Observation NLL: monolith/output = own emission; joint raw = −log p1(x)p2(x) (sub-probability); "
               "product readout = −log of the normalised product; linear readout = its trained readout on propagated beliefs.\n"]
@@ -368,7 +373,7 @@ def plot_experts(path, df, figdir):
             fpath = path / f"level={r.level}" / f"seed={r.seed}" / f"steps={r.steps}" / arm / "figures.npz"
             data = np.load(fpath)
             k = 1 if (r.expert1_row_info_frac or 0) >= (r.expert2_row_info_frac or 0) else 2
-            P, truth = data[f"expert{k}_projected"], data[f"expert{k}_truth"]
+            P, truth = data[f"expert{k}_canonical_projected"], data[f"expert{k}_canonical_truth"]
             for a in range(4):
                 ax = axes[row_i, a]; ax.imshow(P[a], vmin=0, vmax=1, cmap="viridis")
                 ax.set_title(f"s{r.seed} e{k} {names[a]}", fontsize=6); ax.set_xticks([]); ax.set_yticks([])

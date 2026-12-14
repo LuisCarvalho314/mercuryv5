@@ -164,3 +164,27 @@ def test_policy_history_horizons_rows_versus_columns():
     h_row, i_row = dd.factor_information(keys, cells, probs, centre, rows)
     h_col, i_col = dd.factor_information(keys, cells, probs, centre, cols)
     assert i_row / h_row > i_col / h_col
+
+
+def test_canonical_abstraction_protocol_on_ideal_row_expert():
+    """Established canonical evaluator with row as the true state: ideal row expert is exact."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "analysis"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import deep_cscg_dynamics_eval as ev
+    positions, cell_obs, T = room()
+    labels = dd.abstraction_labels(positions)
+    T1, obs1, c1 = dd.factor_expert(T, cell_obs, labels["row"], np.ones((4, len(positions))))
+    cells, acts = walk(T, cell_obs, 20000)
+    walks = [dict(pos=cells, a=acts, inc=np.r_[0, acts])]
+    lab = labels["row"]; V = lab.max() + 1
+    P_row = dd.abstract_dynamics(T, lab, np.ones((4, len(positions))))["P"]
+    out, _ = ev.canonical_abstraction(T1, [c1[cells]], walks, lab, V, dd.orthogonal_actions(P_row))
+    # Expert T is exact per (obs, row) clone; the empirical row truth averages over columns -> TV only from
+    # sampling noise in the empirical truth.
+    assert out["tv"] < 0.02 and out["orthogonal_preservation"] == pytest.approx(1)
+    rng = np.random.default_rng(0)
+    T_rand = rng.random(T1.shape); T_rand /= T_rand.sum(-1, keepdims=True)
+    bad, _ = ev.canonical_abstraction(T_rand, [c1[cells]], walks, lab, V, dd.orthogonal_actions(P_row))
+    assert bad["tv"] > 0.4 and bad["orthogonal_preservation"] < 0.5

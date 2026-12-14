@@ -10,8 +10,11 @@ Per case (seed, steps, arm) writes case.json (+ figures data). Representations e
   <arm>/joint_raw                         T1 (x) T2 over all N1*N2 joint states (unmodified)
   <arm>/joint_cond                        T1 (x) T2 conditioned on observation compatibility
   product/output                          the learned output CSCG
-Test walks: the run's held-out walks (evaluation seed of the run). Calibration walks (alignment and
-decoders for held-out alignment, soft projection and open-loop decoding): a separate evaluation seed.
+Primary metrics follow the established canonical protocol (evaluate_transition_structure_canonical: hard
+argmax alignment on the run's held-out evaluation walks, occupancy-weighted TV, unaligned mass to ⊥), applied to
+cells, and -- with the same evaluator -- to abstraction values for individual experts; open-loop positions are
+decoded through that same canonical alignment. Sensitivity only: alignment fitted on separate calibration
+walks (hard, and soft P(cell | latent) projection).
 readout_linear readout weights were not saved by the run; they are rebuilt by re-running the identical
 deterministic training and accepted only if both expert tensors match the saved ones to 1e-12.
 """
@@ -40,7 +43,7 @@ from mercury_runs.application.evaluation_service import (  # noqa: E402
     build_empirical_ground_truth, generate_and_cache_walks,
 )
 from mercury_runs.infrastructure.paper_precision import (  # noqa: E402
-    compute_transition_statistics, exact_cartesian_reference_positions, exact_valid_sensorimotor_transitions,
+    compute_transition_statistics, evaluate_transition_structure_canonical, exact_cartesian_reference_positions, exact_valid_sensorimotor_transitions,
     infer_num_actions_from_valid_transitions,
 )
 
@@ -187,6 +190,39 @@ def cell_metrics(T_hat, test_b, test_d, cal_b, cal_d, test_walks, cal_walks, gt,
     return out, soft_map
 
 
+def canonical_hard_map(decoded_list, truth_list, K, n_true):
+    """Established-protocol alignment A(k) = argmax_i C[k, i] on the evaluated walks; -1 rows map nowhere."""
+    C = np.zeros((K, n_true))
+    np.add.at(C, (np.concatenate(decoded_list), np.concatenate(truth_list)), 1.)
+    M = np.zeros((K, n_true))
+    seen = C.sum(1) > 0
+    M[np.flatnonzero(seen), C[seen].argmax(1)] = 1.
+    return M
+
+
+def canonical_abstraction(T_hat, decoded_list, walks, lab, V, orth):
+    """The established canonical evaluator with an abstraction value as the 'true state'.
+
+    Ground truth = empirical abstract transition counts on the same walks (as T_GT is built for cells)."""
+    T_true = np.zeros((4, V, V))
+    for w in walks:
+        np.add.at(T_true, (w["a"], lab[w["pos"][:-1]], lab[w["pos"][1:]]), 1.)
+    C, H, N = compute_transition_statistics(decoded_walks=decoded_list, true_walks=[lab[w["pos"]] for w in walks],
+                                            action_walks=[w["inc"] for w in walks], n_learned=T_hat.shape[1],
+                                            n_true=V, n_actions=4)
+    r = evaluate_transition_structure_canonical(T_hat=T_hat, T_true=T_true, cooccurrence=C,
+                                                action_source_cooccurrence=H, source_action_counts=N)
+    w = r.evaluation_occupancy_weights
+    out = dict(tv=r.tv_occupancy, nonself_tv=r.tv_non_self_loop_occupancy, unmatched=r.total_unmatched_target_mass,
+               tv_by_action=[float((r.tv_by_pair_full[a] * r.valid_action_rows[a] * r.source_action_counts[a]).sum()
+                                   / max(1., (r.valid_action_rows[a] * r.source_action_counts[a]).sum())) for a in range(4)])
+    if orth:
+        out["orthogonal_preservation"] = float(np.mean([
+            (np.diagonal(r.P_hat_full[a, :, :V]) * r.source_action_counts[a]).sum() / r.source_action_counts[a].sum()
+            for a in orth]))
+    return out, r
+
+
 # --------------------------------------------------------------------------- open loop
 def open_loop(start_beliefs, steps_actions, T, horizon):
     """Propagate many start beliefs [n, K] by their own action sequences [n, h] (no observations)."""
@@ -307,9 +343,10 @@ def evaluate_case(args):
                           joint_cond_nll_bits=float(-np.concatenate(poe).mean() / LN2),
                           expert1_nll_bits=float(-e1.mean() / LN2), expert2_nll_bits=float(-e2.mean() / LN2))
         # ---- 2 + 4A + 4B. Cell-level metrics for every representation (analytical, empirical hard/soft)
-        soft_maps = {}
+        soft_maps, hard_maps = {}, {}
         for name, rep in reps.items():
             test_d = [b.argmax(1) for b in rep["test_b"]]
+            hard_maps[name] = canonical_hard_map(test_d, [w["pos"] for w in test_walks], rep["T"].shape[1], n_cells)
             cal_d = [b.argmax(1) for b in rep["cal_b"]]
             K = rep["T"].shape[1]
             metrics, soft_maps[name] = cell_metrics(rep["T"], rep["test_b"], test_d, rep["cal_b"], cal_d, test_walks,
@@ -347,6 +384,13 @@ def evaluate_case(args):
                     test_d = [b.argmax(1) for b in rep["test_b"]]
                     hard_emp, soft_emp = empirical_tensors(rep["test_b"], test_d, test_walks, rep["T"].shape[1])
                     orth = dd.orthogonal_actions(P_true)
+                    for kind, T_k in (("analytical", rep["T"]), ("empirical_hard", hard_emp),
+                                      ("empirical_soft", soft_emp)):
+                        can, can_r = canonical_abstraction(T_k + 0., test_d, test_walks, lab, V, orth)
+                        result.update({f"expert{k}_{name}_{kind}_canonical_{m}": v for m, v in can.items()})
+                        if name == best and kind == "analytical":
+                            figures[f"expert{k}_canonical_projected"] = can_r.P_hat_full[:, :, :V]
+                            figures[f"expert{k}_canonical_truth"] = can_r.P_true_full[:, :, :V]
                     for kind, T_k in (("analytical", rep["T"]), ("empirical_hard", row_normalise(hard_emp)),
                                       ("empirical_soft", row_normalise(soft_emp))):
                         P = dd.soft_projection(row_normalise(T_k), smap, W)
@@ -384,7 +428,7 @@ def evaluate_case(args):
                     p1 = open_loop(b1, acts, T1, h); p2 = open_loop(b2, acts, T2, h)
                     joint = (p1[:, :, None] * p2[:, None, :]).reshape(len(p1), -1)
                     incompatible = joint[:, ~ok].sum(1)
-                    pos = joint @ soft_maps[name]
+                    pos_sets = dict(canonical=joint @ hard_maps[name], calibsoft=joint @ soft_maps[name])
                     ent = entropy_bits(p1) + entropy_bits(p2)
                     o1 = np.stack([np.bincount(obs1, weights=v, minlength=n_obs) for v in p1])
                     o2 = np.stack([np.bincount(obs2, weights=v, minlength=n_obs) for v in p2])
@@ -407,7 +451,7 @@ def evaluate_case(args):
                     b0 = np.stack([rep["test_b"][i][t] for i, t in idx])
                     T_use = rep["T"]
                     bh = open_loop(b0, acts, T_use, h)
-                    pos = bh @ soft_maps[name]
+                    pos_sets = dict(canonical=bh @ hard_maps[name], calibsoft=bh @ soft_maps[name])
                     ent = entropy_bits(bh / bh.sum(1, keepdims=True))
                     if name in ("mono", "output"):
                         o = np.stack([np.bincount(model.output.clone_obs.numpy(), weights=v, minlength=n_obs) for v in bh])
@@ -416,8 +460,10 @@ def evaluate_case(args):
                         cobs = obs1[pairs // N2]
                         o = np.stack([np.bincount(cobs, weights=v, minlength=n_obs) for v in bh])
                         result[f"open{h}_joint_cond_obs_nll_bits"] = float(-np.log(o[np.arange(len(o)), true_x]).mean() / LN2)
-                scores = position_scores(pos, true_pos, positions)
-                result.update({f"open{h}_{name}_{k}": v for k, v in scores.items()})
+                for decoder, pos in pos_sets.items():
+                    scores = position_scores(pos, true_pos, positions)
+                    tag = "" if decoder == "canonical" else "calibsoft_"
+                    result.update({f"open{h}_{name}_{tag}{k}": v for k, v in scores.items()})
                 result[f"open{h}_{name}_belief_entropy_bits"] = float(ent.mean())
         result["eval_seconds"] = time.perf_counter() - started
         (dest / "case.json").write_text(json.dumps(result, indent=1, allow_nan=True))
