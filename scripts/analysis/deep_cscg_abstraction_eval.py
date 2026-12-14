@@ -64,19 +64,20 @@ def evaluate_case(args):
     if (dest / "case.json").exists():
         return json.loads((dest / "case.json").read_text())
     dest.mkdir(parents=True, exist_ok=True)
+    arch = dyn.ALIAS.get(arm, arm)
     try:
         torch.set_num_threads(1)
         started = time.perf_counter()
         tensors = np.load(case_dir / "tensors.npz")
-        if arm == "readout_linear":
+        if arch == "readout_linear":
             cache_dir = cache / f"level={level}" / f"seed={seed}" / f"steps={steps}" / arm
             cache_dir.mkdir(parents=True, exist_ok=True)
             model, _ = dyn.reconstruct_linear(case_dir, cache_dir / "reconstructed.pt", level, seed, steps, capacity,
                                               n_obs, vocabulary, manifest)
         else:
-            model = dyn.build_model(arm, tensors, capacity, n_obs, seed)
+            model = dyn.build_model(arch, tensors, capacity, n_obs, seed)
         test_f, cal_f = dyn.filtered(model, test_walks), dyn.filtered(model, cal_walks)
-        reps = representations(arm, model, tensors, test_f, cal_f)
+        reps = representations(arch, model, tensors, test_f, cal_f)
         x_test = np.concatenate([w["x"] for w in test_walks]); pos_test = np.concatenate([w["pos"] for w in test_walks])
         tpos, cpos = [w["pos"] for w in test_walks], [w["pos"] for w in cal_walks]
         tinc, cinc = [w["inc"] for w in test_walks], [w["inc"] for w in cal_walks]

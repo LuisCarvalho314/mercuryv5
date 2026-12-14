@@ -77,6 +77,10 @@ def load_walks(study_root, level, rand_prob, evaluation_seed, n_walks, length, v
 
 
 # --------------------------------------------------------------------------- models
+# Arms trained by other runners, evaluated as the architecture they share (same tensors, same filtering).
+ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_compatible": "readout_product"}
+
+
 def build_model(arm, tensors, capacity, n_obs, seed):
     model = dc.DeepCSCG(arm if not arm.startswith("mono") else "monolithic", n_obs, 4, seed,
                         mono_clones=capacity["gt_clones"] if arm == "mono_gt" else capacity["mono_matched_clones"],
@@ -272,30 +276,31 @@ def evaluate_case(args):
     if (dest / "case.json").exists():
         return json.loads((dest / "case.json").read_text())
     dest.mkdir(parents=True, exist_ok=True)
+    arch = ALIAS.get(arm, arm)
     try:
         torch.set_num_threads(1)
         started = time.perf_counter()
         tensors = np.load(case_dir / "tensors.npz")
         row = json.loads((case_dir / "row.json").read_text())
         result = dict(level=level, seed=seed, steps=steps, arm=arm, model_nll_bits=row["nll_bits"])
-        if arm == "readout_linear":
+        if arch == "readout_linear":
             model, info = reconstruct_linear(case_dir, dest / "reconstructed.pt", level, seed, steps, capacity, n_obs,
                                              vocabulary, manifest)
             result["reconstruction"] = info
         else:
-            model = build_model(arm, tensors, capacity, n_obs, seed)
+            model = build_model(arch, tensors, capacity, n_obs, seed)
         test_f, cal_f = filtered(model, test_walks), filtered(model, cal_walks)
         nll = float(-np.concatenate([r["log_p"] for r in test_f]).mean() / LN2)
         if abs(nll - row["nll_bits"]) > 1e-9:
             raise ValueError(f"Rebuilt model NLL {nll} != recorded {row['nll_bits']}")
         n_cells = len(positions)
         reps = {}
-        if arm.startswith("mono") or arm == "product":
+        if arch.startswith("mono") or arch == "product":
             T = tensors["output"]
-            reps["mono" if arm.startswith("mono") else "output"] = dict(
+            reps["mono" if arch.startswith("mono") else "output"] = dict(
                 T=T, test_b=[r["top_beliefs"] for r in test_f], cal_b=[r["top_beliefs"] for r in cal_f])
         figures = {}
-        if arm in dc.EXPERT_ARMS:
+        if arch in dc.EXPERT_ARMS:
             T1, T2 = tensors["expert1"], tensors["expert2"]
             obs1, obs2 = (e.clone_obs.numpy() for e in model.experts)
             N1, N2 = len(obs1), len(obs2)
@@ -359,7 +364,7 @@ def evaluate_case(args):
                                     protocol, T_cell, n_cells, f"{name}_{kind}_")
                 result.update({k: v for k, v in m.items() if "tv" in k or "unmatched" in k})
         # ---- 3. Individual expert abstractions
-        if arm in dc.EXPERT_ARMS:
+        if arch in dc.EXPERT_ARMS:
             x_test = np.concatenate([w["x"] for w in test_walks]); pos_test = np.concatenate([w["pos"] for w in test_walks])
             N_ai = np.zeros((4, n_cells))
             for w in test_walks:
@@ -439,7 +444,7 @@ def evaluate_case(args):
                     result[f"open{h}_joint_raw_incompatible_mass"] = float(incompatible.mean())
                     result[f"open{h}_joint_raw_obs_nll_bits"] = float(nll_raw.mean() / LN2)
                     result[f"open{h}_joint_product_readout_obs_nll_bits"] = float(nll_cond.mean() / LN2)
-                    if arm == "readout_linear":
+                    if arch == "readout_linear":
                         b1p = open_loop(b1, acts[:, :-1], T1, h - 1) if h > 1 else b1
                         b2p = open_loop(b2, acts[:, :-1], T2, h - 1) if h > 1 else b2
                         with torch.no_grad():
