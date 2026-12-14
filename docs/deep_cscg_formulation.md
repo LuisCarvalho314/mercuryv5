@@ -663,3 +663,155 @@ parameters). Pretrained or oracle composers at $K$ = 16–30 beat monoliths of t
 on every seed, at 120 and at 480 epochs. Random experts (factorised or full-observation) gain little or no context
 benefit and never learn row or column dynamics. Full findings:
 `results/diagnostics/deep_cscg_underalloc_l23_v1/report_N5000/FINDINGS.md`.
+
+## 17. Four-channel sensory factorisation and layer-wise learning (Phase 13)
+
+Code: `deep_cscg_sensory.py`, `run_deep_cscg_sensory_experiment.py`, `analysis/deep_cscg_sensory_{eval,report,benchmark,
+pretrain_diag}.py`, tests `test_deep_cscg_sensory.py`. `deep_cscg_composer.py` now passes expert beliefs variadically
+(`comp.update(log_p, *beliefs, x, params)`), so its NLL training loop, walk inference, lesions and evidence diagnostics
+serve any number of experts. With two experts this is the earlier code path unchanged (all Phase 10/12 tests pass).
+
+**Question.** Phase 10 supplied the spatial decomposition explicitly: one row expert (N/S channel) and one column expert
+(E/W channel). Phase 13 supplies only the four individual binary sensors. Each expert reads one sensor
+$s_e(x)\in\{\text{wall},\text{open}\}$, $e\in\{N,S,E,W\}$, receives all four actions, and has its own transition
+tensor and persistent causal belief. Nothing tells it which spatial axis it belongs to, and experts do not communicate.
+Clone allocation is a structural prior taken from the environment's dimensions. At level 23 the experts have N, S
+$[1,4]$ and E, W $[1,7]$ (wall, open) clones: 26 clones, $1{,}600$ product configurations, and
+$P=4(5^2+5^2+8^2+8^2)=712$ transition parameters (initial beliefs are uniform over the compatible clones; no
+parameters).
+
+**First-layer objective.** $\mathcal L_e=-\log p_e(s_e(x_{t+1})\mid h^{(e)}_t,a_t)$, with
+$p_e(o)=\sum_{j:o_e(j)=o}(T_e^{a_t\top}b_{e,t})_j$, and $\mathcal L_{\text{layer1}}=\sum_e\mathcal L_e$. This is the
+unrestricted product NLL (tested). Each expert is trained alone, as a 2-symbol grad-CSCG on its sensor projection of
+the same trajectory, with the established optimiser, TBPTT and 120 epochs. It starts from the logits $[\text{seed},e+1]$
+that the random end-to-end arms use.
+
+**Oracle experts.** $T_N,T_S$ are the exact row dynamics and $T_E,T_W$ the exact column dynamics, with clones
+reordered so the wall coordinate comes first. They are filtered causally from their own sensor and the actions,
+starting from the uniform belief over the clones compatible with $x_0$. No position is used.
+
+**Product.** $b_{\text{prod}}=\bigotimes_e b_e$, $T^a_{\text{prod}}=\bigotimes_e T^a_e$ (never materialised in
+training or filtering; built densely, $4\times1600\times1600$, only inside evaluation for the explicit-operator
+metrics). Over all 16 binary sensor vectors, $p_{\text{prod}}(v)=\prod_e p_e(v_e)$.
+*Unrestricted* NLL scores the observed vector directly, so mass on impossible vectors stays lost.
+*Compatible*: $p_{\text{comp}}(x)=p_{\text{prod}}(x)/Z$, with $Z=\sum_{x'\in\mathcal X_{\text{valid}}}p_{\text{prod}}(x')$
+over the 9-pattern vocabulary. Removed mass is $1-Z$.
+
+**Latent consistency.** Per opposing pair $(i,j)$:
+$1-\sum_c q_i(c)\,q_j(c)$, where $q_e$ is the expert belief mapped to coordinates. Clone→coordinate maps are exact
+for the oracle and calibration hard maps (seed-20000 walks) for learned experts; on the oracle the calibration map
+recovers the exact one (tested and verified). The *any* inconsistency is $1-\prod_{\text{pairs}}(\text{agreement})$.
+Coordinates are used for evaluation only.
+
+**When the product is exact.** For a single row $r$, the N and S filters are
+$b_N(r)\propto \pi(r)\,\ell_N(r)$ and $b_S(r)\propto\pi(r)\,\ell_S(r)$. Here $\ell_e$ is the likelihood of expert
+$e$'s whole sensor history given the current row, and $\pi$ the uniform initial distribution. With deterministic
+per-axis dynamics (moves into walls stay put), the history determines the path backwards from the current coordinate,
+so the exact posterior given both sensors is $\pi(r)\,\ell_N(r)\,\ell_S(r)$. The consistency-conditioned product
+$b_N(r)b_S(r)/\sum_{r'}b_N(r')b_S(r')$ therefore equals it whenever $\pi$ is uniform (the doubled prior is a constant).
+The same holds for columns, and rows and columns factorise in the open rectangle. Measured: TV between the
+consistency-conditioned oracle product and the exact cell posterior is 0 (to 4 d.p.) on the held-out walks. The
+*unconditioned* product is not exact: it keeps the inconsistent configurations, and its observation predictive is a
+product of per-sensor marginals that ignores the shared row between the N and S predictions. Neither identity holds
+with stochastic transitions or a non-uniform prior.
+
+**Why compatibility barely helps.** An impossible observation needs both walls of one axis at once, which requires
+inconsistent configurations at the two *extreme* coordinates. Most inconsistencies are between interior coordinates,
+and all of those predict valid observations. So the compatible renormalisation removes almost no mass (oracle: 0;
+pretrained: about $10^{-4}$), even when the inconsistent latent mass is large.
+
+**Output CSCG.** `MultiComposer` is the existing continuous composer (`gaussian_obs`) generalised to any number of
+expert blocks. The input is $h_t=[b_N;b_S;b_E;b_W]\in\mathbb R^{26}$. Each prototype $\mu_m$ is a concatenation of
+per-expert softmax blocks over the clones compatible with the prototype's raw class. Evidence is Gaussian,
+$-\|h-\mu_m\|^2/2\sigma^2$ with $\sigma^2=0.5$; the clone→prototype map is fixed (round robin), with raw-observation
+anchoring, action-conditioned $T_c$ and causal filtering. With two experts it is tested equal to `Composer`
+(same initial logits and prototypes, same beliefs and NLL). Capacities:
+
+- $K=23$: the Phase 12 23-clone allocation with one prototype per clone.
+- $K=40$: the established allocation with the 23-prototype rule.
+
+Both have 23 prototypes.
+
+**Layer-wise protocol.** Stage 1 pretrains the experts and saves them. Stage 2 loads them, freezes them
+(`requires_grad=False`, tested: no second-layer gradient reaches layer 1 and expert tensors are bit-identical after
+training) and trains only the output CSCG's transitions and prototypes on its next-observation NLL. Stage 3 (joint
+refinement) is pre-registered as conditional on Stage 2 beating the corresponding product; it was not triggered.
+
+**Arms.**
+
+| arms | first layer | output |
+|---|---|---|
+| A / B | pretrained | product, unrestricted / compatible |
+| C / D | oracle | product, unrestricted / compatible |
+| E / F | frozen pretrained | 23 / 40-clone CSCG |
+| G / H | frozen oracle | 23 / 40-clone CSCG |
+| I / J | random, end to end | 23 / 40-clone CSCG |
+| K / L | observation-only (uniform over the sensor class's clones) | 23 / 40-clone CSCG |
+
+Added because layer-wise beat random end-to-end: I2 / J2, random end to end with twice the epochs (the Phase 10
+budget-matched control). Monolith controls:
+
+- 13 clones, at most the product's 712 parameters.
+- 28 and 43 clones, matched to the total parameters (frozen experts included) of the K = 23 and K = 40 frozen stacks.
+
+The 480-epoch extension covers the pretrained, oracle, observation-only and random arms (matched controls).
+
+**Parameter counting.** Total = expert transitions (frozen included: stored and used at inference) + composer
+transitions + free prototype entries. Trainable excludes frozen experts. Observation-only arms do not use the
+experts.
+
+**Protocol.** Level 22 is used for implementation validation only (p = 0.3, N = 2000, seeds 0–1).
+
+The main study uses level 23: p = 0.8, N = 5000, seeds 0–2, with the existing trajectories, evaluation walks
+(seed 10000) and calibration walks (seed 20000). Training uses lr 0.01, window 40, segments of 500, and 120 epochs for
+both pretraining and the output CSCG.
+
+Follow-ups:
+- the 2×-epoch random control;
+- a 480-epoch extension of the output CSCG (pretrained, oracle, observation-only and random arms; Stage-1 checkpoints
+  linked, not retrained);
+- the Phase 10 first-layer diagnostic: 120 / 240 / 480 / 960 epochs at N = 5000, and N = 10000 / 20000 at 120 epochs.
+
+**Results (level 23, seeds 0–2; NLL in bits).** Full tables:
+`results/diagnostics/deep_cscg_sensory_l23_v1/report_N5000/{results.md,FINDINGS.md}`.
+
+| model | NLL |
+|---|---|
+| 4-expert oracle product | 0.0101 |
+| 2-expert oracle product (Phase 10) | 0.0065 |
+| 4-expert pretrained product | 0.135 |
+| 2-expert pretrained product (Phase 10) | 0.049 |
+
+The compatible product is identical to the unrestricted one to 10⁻⁴. Output CSCG at 120 / 480 epochs:
+
+| first layer | K = 23 | K = 40 |
+|---|---|---|
+| frozen oracle | 0.136 / 0.088 | 0.118 / 0.070 |
+| frozen pretrained | 0.219 / 0.158 | 0.189 / 0.110 |
+| random end to end | 0.295 / 0.230 | 0.289 / 0.182 |
+| observation-only | 0.300 / 0.253 | 0.269 / 0.175 |
+
+- **First layer.**
+  - North/south learn row dynamics on 2/3 seeds at the established budget, and on all seeds with ≥ 480 epochs
+    (insufficient optimisation).
+  - East/west learn no column dynamics at the established budget and only partly with 960 epochs (TV 0.17–0.43):
+    a persistent single-sensor learning difficulty on the 8-column axis.
+- **Product.** Oracle opposing experts put 4.8% of their mass on inconsistent configurations. Almost none of it
+  becomes an impossible observation, so compatibility renormalisation is inert. Conditioned on consistency, the
+  oracle product is the exact posterior.
+- **Output CSCG.**
+  - Never beats the oracle product: 0/12 comparisons.
+  - Beats the pretrained product only at 480 epochs, K = 40, on 2/3 seeds (mean +0.025 bits). Its localisation and
+    transition TV are worse than the product's, so the gain is not better dynamics.
+  - It uses the experts (context benefit 0.07–0.16 bits) but does not access the position information that its input
+    carries (input decoding 0.97 vs composer 0.40–0.67).
+- **Layer-wise vs random.** Layer-wise beats random end-to-end training: on 3/3 seeds at 120 and at 480 epochs, and
+  on 2/3 seeds against the 2×-epoch control.
+- **Stage 3** (joint refinement) was not triggered.
+
+**Limitations.**
+- Three seeds and one exactly factorisable, deterministic environment.
+- Clone counts use the room's dimensions.
+- The output CSCG is not converged even at 480 epochs.
+- Learned-expert inconsistency depends on calibration hard maps.
+- The 480-epoch and longer-pretraining results are follow-ups to the pre-registered comparison.

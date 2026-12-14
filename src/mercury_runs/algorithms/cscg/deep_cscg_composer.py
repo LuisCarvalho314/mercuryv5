@@ -338,7 +338,7 @@ def nll_window_loss(model, log_f, log_c, X, A, w0, w1):
         nll = -comp.obs_log_prob(log_p)[rows, X[:, t + 1]]
         total = total + nll.sum()
         new_f = expert_beliefs(model, log_f, A[:, t], X[:, t + 1], logs_T)
-        log_c = comp.update(log_p, new_f[0], new_f[1], X[:, t + 1], params)
+        log_c = comp.update(log_p, *new_f, X[:, t + 1], params)
         log_f = new_f
         with torch.no_grad():
             sums["nll"] = sums.get("nll", 0.) + float(nll.sum())
@@ -417,8 +417,8 @@ def train_composer(model, x, a, config: JepaConfig, callback=None, objective="je
         with torch.no_grad():
             t_params = Composer.as_params(teacher["composer"])
             t_state = dict(experts=[lf.detach().clone() for lf in log_f],
-                           composer=comp.init(log_f[0], log_f[1], X[:, 0], t_params))
-        log_c = comp.init(log_f[0], log_f[1], X[:, 0], comp.params())
+                           composer=comp.init(*log_f, X[:, 0], t_params))
+        log_c = comp.init(*log_f, X[:, 0], comp.params())
         totals, transitions, windows = {}, 0, 0
         grads = {f"grad_{g}": 0. for g in groups}
         occ_c = torch.zeros(comp.K, dtype=torch.float64)
@@ -452,7 +452,7 @@ def train_composer(model, x, a, config: JepaConfig, callback=None, objective="je
             for k_, v in sums.items():
                 totals[k_] = totals.get(k_, 0.) + v
             occ_c += stats["occ_c"]
-            for k in range(2):
+            for k in range(len(ls)):
                 occ_e[k] += stats["occ_e"][k]
             transitions += stats["count"]
         with torch.no_grad():
@@ -511,7 +511,7 @@ def composer_walk(model: ComposerModel, x, a, lesion=(), params=None):
             b = _within_class_uniform(b, e.clone_obs)
         H.append(torch.log(b).clamp_min(NEG_INF))
     X = torch.as_tensor(np.asarray(x, dtype=np.int64)); Aa = torch.as_tensor(np.asarray(a, dtype=np.int64))
-    log_c = comp.init(H[0][:1], H[1][:1], X[:1], params)
+    log_c = comp.init(*[h[:1] for h in H], X[:1], params)
     filt, pred, log_px = [log_c[0]], [], []
     for t in range(len(X) - 1):
         lp = comp.predict(log_c, Aa[t:t + 1], params["log_T"])
@@ -519,7 +519,7 @@ def composer_walk(model: ComposerModel, x, a, lesion=(), params=None):
         obs = comp.obs_log_prob(lp)
         if obs is not None:
             log_px.append(float(obs[0, X[t + 1]]))
-        log_c = comp.update(lp, H[0][t + 1:t + 2], H[1][t + 1:t + 2], X[t + 1:t + 2], params)
+        log_c = comp.update(lp, *[h[t + 1:t + 2] for h in H], X[t + 1:t + 2], params)
         filt.append(log_c[0])
     return dict(filtered=torch.stack(filt).exp().numpy(), predicted=torch.stack(pred).exp().numpy(),
                 log_p=np.asarray(log_px) if log_px else None,
@@ -616,7 +616,7 @@ def gradient_alignment(model, X, A, window):
     w1 = min(window, A.shape[1])
     def composer_loss():
         lf = model.init_expert_beliefs(X[:, 0])
-        lc = comp.init(lf[0], lf[1], X[:, 0], comp.params())
+        lc = comp.init(*lf, X[:, 0], comp.params())
         return nll_window_loss(model, lf, lc, X, A, 0, w1)[0]
     gc = grads(composer_loss)
     ge = grads(lambda: model.expert_channel_nll(X[:, :w1 + 1], A[:, :w1]))
@@ -657,7 +657,7 @@ def evidence_diagnostics(model: ComposerModel, walks, lesion=()):
         idx = np.nonzero(keep)[0]
         xs = torch.as_tensor(x[1:][idx])
         M = (comp.obs_mask[xs] == 0).double()
-        le = comp.log_evidence(H[0][1:][idx], H[1][1:][idx], params)
+        le = comp.log_evidence(*[h[1:][idx] for h in H], params)
         lev = torch.exp(le - le.max(-1, keepdim=True).values) * M
         prior = prior_all[idx] * M
         def nrm(v):
@@ -668,7 +668,7 @@ def evidence_diagnostics(model: ComposerModel, walks, lesion=()):
         acc["evidence_only_tv"].append((0.5 * (ev - un).abs().sum(-1)).numpy())
         multi = pcounts[x[1:][idx]] > 1
         if multi.any():
-            lp = comp.log_proto_evidence(H[0][1:][idx][multi], H[1][1:][idx][multi], params["mu"])
+            lp = comp.log_proto_evidence(*[h[1:][idx][multi] for h in H], params["mu"])
             pm = comp.proto_obs[None] == xs[multi][:, None]
             hi = torch.where(pm, lp, torch.full_like(lp, -math.inf)).max(-1).values
             lo = torch.where(pm, lp, torch.full_like(lp, math.inf)).min(-1).values

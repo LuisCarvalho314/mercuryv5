@@ -70,9 +70,10 @@ def oracle_tensors(T_cell, positions):
 
 
 def factor_layer(logits, counts, chan_of):
-    """Grad-CSCG layer over a 3-class channel; observation mask indexed by the raw observation."""
-    clone_obs = np.repeat(np.arange(3), counts)
-    layer = Layer(logits, clone_obs, clone_obs, 3)
+    """Grad-CSCG layer over a channel with len(counts) classes (3 for row / column channels, 2 for a single binary
+    sensor); observation mask indexed by the raw observation."""
+    clone_obs = np.repeat(np.arange(len(counts)), counts)
+    layer = Layer(logits, clone_obs, clone_obs, len(counts))
     chan_mask = layer.obs_mask.clone()                                          # [3, N]
     layer.register_buffer("chan_mask", chan_mask)
     layer.register_buffer("chan_of", torch.as_tensor(np.asarray(chan_of, dtype=np.int64)))
