@@ -172,3 +172,25 @@ def channel_log_prob(layer, log_pred):
 def joint_obs_log_prob(layers, log_preds):
     """Joint readout over the raw vocabulary: log p(x) = log p_row(r(x)) + log p_col(c(x)): [B, n_obs]."""
     return sum(channel_log_prob(l, p)[:, l.chan_of] for l, p in zip(layers, log_preds))
+
+
+# --------------------------------------------------------------------------- distributed representation (diagnostic)
+def distributed_beliefs(*beliefs):
+    """Diagnostic distributed state of the whole stack: the outer product of the per-layer filtered beliefs
+    (row expert, column expert, composer, ...) per step, [T, prod N_l]. A soft assignment over layer-state
+    tuples; it is not a model belief (the layers are not independent) and has no transition tensor."""
+    out = np.asarray(beliefs[0], dtype=float)
+    for b in beliefs[1:]:
+        b = np.asarray(b, dtype=float)
+        out = (out[:, :, None] * b[:, None, :]).reshape(len(out), -1)
+    return out
+
+
+def fit_decoder(cal_beliefs, cal_positions, n_cells):
+    """Calibration-fitted soft decoder P(cell | state) [D, n_cells] from soft occupancy counts; states never
+    occupied on calibration decode to nothing (zero row). Never fitted on the evaluation walks."""
+    B = np.asarray(cal_beliefs, dtype=float)
+    C = np.zeros((B.shape[1], n_cells))
+    np.add.at(C.T, np.asarray(cal_positions), B)
+    mass = C.sum(1, keepdims=True)
+    return np.divide(C, mass, out=np.zeros_like(C), where=mass > 0)

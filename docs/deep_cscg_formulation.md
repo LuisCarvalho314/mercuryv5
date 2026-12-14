@@ -592,3 +592,74 @@ used.
 **Protocol.** Level 22 validation (p = 0.3, N = 2000); level 23, p = 0.8, N = 5000, seeds 0–2, established optimiser,
 TBPTT, EMA teacher and evaluation walks; arms A (`jepa_unrestricted`) and B (`jepa_compatible`) reused from
 `deep_cscg_jepa_l23_v1` after verifying that $\lambda=0$ reproduces A.
+
+## 16. Underallocated continuous composer (Phase 12)
+
+**Question.** Every continuous composer before Phase 12 had 40 clones, one per physical cell of level 23, so it
+could represent the whole environment without the experts. Phase 12 keeps the Phase 10 architecture (row expert
+over the N/S channel with 5 clones, column expert over the E/W channel with 8 clones, continuous Gaussian composer
+over concatenated expert beliefs, $\sigma^2=0.5$, raw-observation anchoring, composer next-observation NLL only) and
+reduces only the composer's clones $K$.
+
+**Allocation.** Fixed before training, in the vocabulary order of level 23 (wall patterns
+`0011, 0110, 0111, 1001, 1011, 1100, 1101, 1110, 1111`; the 40-clone allocation equals the ground-truth cell count
+per class):
+
+| $K$ | clones per class | prototypes per class | $P$ |
+|---:|---|---|---:|
+| 9 | 1,1,1,1,1,1,1,1,1 | 1,1,1,1,1,1,1,1,1 | 9 |
+| 16 | 1,1,2,1,2,1,2,2,4 | 1,1,2,1,2,1,2,2,2 | 14 |
+| 23 | 1,1,3,1,2,1,3,2,9 | 1,1,2,1,2,1,2,2,5 | 17 |
+| 30 | 1,1,4,1,2,1,4,2,14 | 1,1,2,1,2,1,2,2,7 | 19 |
+| 40 | 1,1,6,1,3,1,6,3,18 | 1,1,3,1,2,1,3,2,9 | 23 |
+
+Opposing boundaries (N/S edge classes, E/W edge classes) receive equal clones. Prototypes per class:
+$P_o = 1$ if $K_o = 1$, otherwise $\max(2,\lceil K_o/2\rceil)$, which equals the Phase 10 rule $\lceil K_o/2\rceil$ at
+$K=40$, so the 40-clone composer is exactly the Phase 10 one. Clones are assigned to their class's prototypes
+round robin. Composer transition logits are drawn from the seed and $K$ only, so every expert configuration at a
+given $K$ starts from the same composer.
+
+**Evidence cancellation at one clone per class.** The anchored update is
+$b_{t}(k)\propto \bar b_t(k)\,\ell_t(k)\,\mathbb 1[o_c(k)=x_t]$. With $K_o=1$ for every class, the mask leaves a
+single clone, so $b_t=e_{k(x_t)}$ whatever $\ell_t$ and $\bar b_t$ are. The predictive distribution
+$p(x_{t+1})=\sum_{k:o_c(k)=x_{t+1}}[T_c^{a_t\top}b_t]_k$ then depends only on $(x_t,a_t)$: the $K=9$ composer is a
+first-order observation–action Markov model. The loss has exactly zero gradient with respect to the prototypes
+and the experts. All expert configurations give identical composers (tested, and verified on the level-23 runs). The
+same cancellation happens within any class that has one clone, or several clones sharing one prototype. That is
+why multi-clone classes keep at least two prototypes.
+
+**Full-stack open loop.** Experts are propagated by their own $T$ and their predicted beliefs become continuous
+evidence for the composer at every step, without a raw mask, since no observation arrives. This is not exact
+inference: predicted lower-layer beliefs are not independent evidence. At $K=9$ this evidence is not cancelled,
+because there is no mask, so the full-stack open loop can differ from the composer-only one even though filtering
+ignores the experts.
+
+**Distributed representation (diagnostic).** $z_t = b^{row}_t\otimes b^{col}_t\otimes b^{c}_t$, a soft assignment
+over layer-state tuples ($40K$ states). It is not a model belief (the layers are not independent) and has no
+transition tensor; no head is trained on it. It is scored with a soft decoder $P(\text{cell}\mid z)$ fitted on
+calibration walks (seed 20000) and applied to held-out walks (seed 10000). The same decoder is applied to the
+expert joint $b^{row}\otimes b^{col}$ and to the composer alone. This separates information *available* in the stack
+(distributed), information *accessible* to the prediction mechanism (composer NLL, composer decoding), information
+in explicit transition matrices (composer TV, $T_{row}\otimes T_{col}$ TV) and empirically decoded dynamics.
+
+**Parameter counting.** Total = $4(5^2+8^2+K^2)$ transition entries + the emission parameters (each prototype is
+a pair of probability vectors over the compatible row and column clones of its class); the composer's initial
+state is uniform and has no parameters. Frozen expert parameters count in the total but not in trainable;
+observation-only arms do not use the experts. Monolith controls: same-allocation ($K$ clones, $4K^2$ parameters)
+and whole-stack matched (largest monolith with $4K_m^2 \le$ total, grown from the composer allocation toward the
+ground-truth class proportions).
+
+**Protocol.** Level 23, p = 0.8, N = 5000, seeds 0–2, lr 0.01, 120 epochs, window 40, segments of 500. Phase 10
+pretrained checkpoints are linked (not retrained). The 40-clone composers were retrained and match Phase 10
+exactly. Training-time monitors use 2 held-out walks × 80 steps every 10 epochs.
+
+**Results (level 23, seeds 0–2).** The benefit of expert context *falls* as composer capacity falls. With pretrained
+experts it is 0.122 / 0.118 / 0.108 / 0.088 / 0 bits at $K$ = 40 / 30 / 23 / 16 / 9; with oracle experts it is
+0.158 / 0.131 / 0.114 / 0.083 / 0. At fixed prototype count (one prototype per clone, $K=23$, $P=23$) the benefit
+returns to the $K=40$ level, so the decline mainly tracks emission (prototype) capacity. The distributed
+representation keeps essentially all of the experts' position information at every $K$; the composer accesses less
+of it as $K$ falls. No composer approaches the product of the experts it reads (pretrained 0.049 bits, 356
+parameters). Pretrained or oracle composers at $K$ = 16–30 beat monoliths of the same size and of matched total size
+on every seed, at 120 and at 480 epochs. Random experts (factorised or full-observation) gain little or no context
+benefit and never learn row or column dynamics. Full findings:
+`results/diagnostics/deep_cscg_underalloc_l23_v1/report_N5000/FINDINGS.md`.

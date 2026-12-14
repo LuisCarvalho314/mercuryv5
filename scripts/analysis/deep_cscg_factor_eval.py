@@ -6,6 +6,13 @@ canonical protocol (physical cells) and the 17 abstraction references (alignment
 seed 20000, frozen). Cases: 'pretrain' (pretrained experts, no composer), 'oracle' (exact factor experts, no
 composer), every composer arm, and the factor-matched monolith.
 
+Phase 12 (--composer-clones K ...): cases under composer=K/ (reduced composer allocations; each case is rebuilt
+with its own recorded composer_kwargs), monoliths nll_mono_k (composer allocation) and nll_mono_fm (matched to
+the whole factor architecture). Added per composer case: the distributed representation (outer product of the
+row, column and composer filtered beliefs -- a diagnostic soft assignment, no transition tensor), a common
+calibration-fitted decoder (seed 20000 walks) applied to the expert joint, the composer and the distributed
+representation, inference time, the initial emission statistics and training-time monitors.
+
 PYTHONPATH=.:src .venv/bin/python scripts/analysis/deep_cscg_factor_eval.py --run results/diagnostics/deep_cscg_factor_l23_v1 \
     --steps 5000 --seeds 0 1 2 --workers 8
 """
@@ -44,8 +51,9 @@ EXPERT_REF = ("row", "col")
 
 def build(case, row, ctx, expert_W=None):
     kind = row.get("composer_kind", "gaussian_obs")
+    kwargs = row.get("composer_kwargs") or fx.composer_kwargs(ctx["capacity"], kind)
     m = fc.FactorComposerModel(ctx["vocabulary"], 4, row["seed"], ctx["counts"], kind, fixed_experts=row.get("fixed_experts", False),
-                               expert_logits=expert_W, **fx.composer_kwargs(ctx["capacity"], kind))
+                               expert_logits=expert_W, **kwargs)
     if (case / "composer.pt").exists():
         m.composer.load_state_dict(torch.load(case / "composer.pt"))
     return m
@@ -127,6 +135,7 @@ def expert_block(m, ctx, out, abstractions, prefix=""):
     TJ = dd.kron_tensor(T1, T2)
     rep_metrics(f"{prefix}joint", TJ, joint_of(tf), joint_of(cf), ctx, out, abstractions)
     out[f"{prefix}joint_nll_bits"] = float(-np.concatenate([r["joint_log_p"] for r in tf]).mean() / LN2)
+    decoded(f"{prefix}joint", joint_of(tf), joint_of(cf), ctx, out)
     b1, b2 = (np.concatenate([r["expert_beliefs"][k] for r in tf]) for k in range(2))
     i1 = out[f"{prefix}expert1_cell_info_frac"]; i2 = out[f"{prefix}expert2_cell_info_frac"]
     ij = out[f"{prefix}joint_cell_info_frac"]
@@ -166,6 +175,32 @@ def snapshots(m, history, ctx):
     return rows
 
 
+def decoded(name, test_b, cal_b, ctx, out):
+    """Common calibration-fitted decoder: position / row / column accuracy on the test walks."""
+    D = fc.fit_decoder(np.concatenate(cal_b), np.concatenate(ctx["cpos"]), ctx["n_cells"])
+    sc = dyn.position_scores(np.concatenate(test_b) @ D, ctx["pos_test"], ctx["positions"])
+    out.update({f"{name}_caldecoded_{k}": v for k, v in sc.items()})
+    out[f"{name}_dimension"] = int(D.shape[0]); out[f"{name}_calibration_states_used"] = int((D.sum(1) > 0).sum())
+
+
+def distributed_block(m, ctx, out):
+    """Expert joint, composer and distributed (row x column x composer) representations under one decoder; the
+    expert beliefs are the ones the composer actually received (observation-only for fixed experts)."""
+    started = time.perf_counter()
+    tw = [cp.composer_walk(m, w["x"], w["a"]) for w in ctx["test"]]
+    out["inference_ms_per_step"] = 1e3 * (time.perf_counter() - started) / sum(len(w["x"]) for w in ctx["test"])
+    cw = [cp.composer_walk(m, w["x"], w["a"]) for w in ctx["cal"]]
+    reps = {}
+    for tag, ws in (("test", tw), ("cal", cw)):
+        reps.setdefault("input_joint", {})[tag] = [fc.distributed_beliefs(*r["expert_filtered"]) for r in ws]
+        reps.setdefault("composer", {})[tag] = [r["filtered"] for r in ws]
+        reps.setdefault("distributed", {})[tag] = [fc.distributed_beliefs(*r["expert_filtered"], r["filtered"]) for r in ws]
+    for name, r in reps.items():
+        decoded(name, r["test"], r["cal"], ctx, out)
+        out[f"{name}_plugin_cell_info_frac"] = runner.fraction(
+            runner.conditional_mi(np.concatenate(r["test"]), ctx["pos_test"], ctx["x_test"]), ctx["h_cell"])
+
+
 def evaluate_case(args):
     run, out_root, level, seed, steps, arm, ctx = args
     base = run / f"level={level}" / f"seed={seed}" / f"steps={steps}"
@@ -186,7 +221,7 @@ def evaluate_case(args):
                 W = None
             m = build(base / arm, dict(seed=seed), ctx, W)
             expert_block(m, ctx, out, abstractions)
-        elif arm == "nll_mono_fm":
+        elif Path(arm).name.startswith("nll_mono"):
             case = base / arm; row = json.loads((case / "row.json").read_text()); t = np.load(case / "tensors.npz")
             model = dc.DeepCSCG("monolithic", ctx["n_obs"], 4, seed, mono_clones=t["mono_clones"].tolist())
             with torch.no_grad():
@@ -194,7 +229,8 @@ def evaluate_case(args):
             tf = [dc.filter_walk(model, w["x"], w["a"]) for w in ctx["test"]]; cf = [dc.filter_walk(model, w["x"], w["a"]) for w in ctx["cal"]]
             rep_metrics("mono", t["output"], [r["top_beliefs"] for r in tf], [r["top_beliefs"] for r in cf], ctx, out, abstractions)
             out["nll_bits"] = float(-np.concatenate([r["log_p"] for r in tf]).mean() / LN2)
-            out["parameters"] = row["parameters"]
+            out["parameters"] = row["parameters"]; out["mono_clones"] = int(sum(t["mono_clones"].tolist()))
+            decoded("mono", [r["top_beliefs"] for r in tf], [r["top_beliefs"] for r in cf], ctx, out)
         else:
             case = base / arm; row = json.loads((case / "row.json").read_text()); t = np.load(case / "tensors.npz")
             m = build(case, row, ctx, [t["expert1_W"], t["expert2_W"]])
@@ -220,6 +256,9 @@ def evaluate_case(args):
                     true_pos = np.array([ctx["test"][i]["pos"][t_ + h] for i, t_ in idx])
                     sc = dyn.position_scores(cp.full_stack_open_loop(m, bc, b1, b2, acts) @ hard, true_pos, ctx["positions"])
                     out.update({f"open{h}_composer_fullstack_{k}": v for k, v in sc.items()})
+            distributed_block(m, ctx, out)
+            out["initial_emission"] = row.get("initial_emission")
+            out["composer_clones"] = int(m.composer.K); out["prototype_count"] = int(m.composer.P)
             out.update({k: row.get(k) for k in ("composer_nll_bits", "expert_joint_nll_bits", "contextual_dependence",
                                                  "contextual_gradient_norm", "parameters", "trainable_parameters",
                                                  "frozen_parameters", "pretrain_adam_steps", "composer_adam_steps",
@@ -228,7 +267,9 @@ def evaluate_case(args):
             history = json.loads((case / "history.json").read_text())
             out["trajectory"] = snapshots(build(case, row, ctx, [t["expert1_W"], t["expert2_W"]]), history, ctx)
             out["training"] = [{k: v for k, v in h.items() if k.startswith(("grad_", "alignment_", "composer_grad_norm", "own_grad_norm"))
-                                or k in ("epoch", "train_nll_bits", "experts_trainable")} for h in history]
+                                or k.startswith("monitor_") or k in ("epoch", "train_nll_bits", "experts_trainable",
+                                                                       "composer_utilisation", "train_seconds")}
+                              for h in history]
         out["abstractions"] = {k: v["best"] for k, v in abstractions.items()}
         out["abstraction_detail"] = {k: dict(info={a: v["info"][a] for a in ("row", "col", "physical")},
                                              tv={a: v["scores"][a]["tv"] for a in ("row", "col", "physical")})
@@ -275,6 +316,8 @@ def main():
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--steps", nargs="+", type=int, default=[5000])
     p.add_argument("--arms", nargs="+")
+    p.add_argument("--composer-clones", nargs="+", type=int,
+                   help="Phase 12: evaluate composer=K/<arm> cases (untrained cases are skipped)")
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
     run = args.run.resolve(); out_root = (args.output or run / "eval").resolve(); out_root.mkdir(parents=True, exist_ok=True)
@@ -285,8 +328,13 @@ def main():
         ctx = context(run, level, manifest, out_root)
         for seed in args.seeds:
             for steps in args.steps:
-                for arm in arms:
-                    base = run / f"level={level}" / f"seed={seed}" / f"steps={steps}"
+                base = run / f"level={level}" / f"seed={seed}" / f"steps={steps}"
+                case_arms = arms
+                if args.composer_clones:
+                    case_arms = ([a for a in arms if a in ("pretrain", "oracle")] if args.arms else ["pretrain", "oracle"]) + [
+                        f"composer={k}/{a}" for k in args.composer_clones for a in (args.arms or fx.ARMS)
+                        if a not in ("pretrain", "oracle", "random")]
+                for arm in case_arms:
                     need = base / ("pretrain" if arm in ("pretrain", "oracle", "random") else arm) / "row.json"
                     if not need.exists():
                         print(f"skip (not trained) seed={seed} {arm}", flush=True); continue

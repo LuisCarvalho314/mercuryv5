@@ -14,7 +14,14 @@ product}; composer capacity / allocation / sigma^2 / initialisation identical ac
   nll_fD_*    pretrained experts, frozen for the first half of the epochs, then unfrozen (predefined)
   nll_fE_*    oracle row / column experts (exact factor dynamics, causal filtering from observations), frozen
   nll_fF_*    observation-only experts (uniform over each channel class), same input dimensionality
-  nll_mono_fm monolith parameter-matched to the factor composer (concatenation, total parameters)
+  nll_mono_fm monolith parameter-matched to the factor composer (concatenation, total parameters: experts, composer
+              transitions and prototypes, frozen included)
+  nll_mono_k  monolith with the composer's own clone allocation (underallocated monolith; Phase 12)
+
+Composer capacity (Phase 12, --composer-clones K ...): the composer uses the fixed per-class allocation ALLOCATIONS[K]
+(observation vocabulary order; K = 40 is the established ground-truth allocation) and P_o = 1 if K_o = 1 else
+max(2, ceil(K_o / 2)) prototypes per class (identical to ceil(K_o / 2) at K = 40); cases go under composer=K/.
+Without --composer-clones the layout and allocation are the Phase 10 ones.
 
 PYTHONPATH=.:src .venv/bin/python scripts/run_deep_cscg_factor_experiment.py --levels 23 --seeds 0 1 2 --steps 5000 \
     --learning-rate 0.01 --rand-prob 0.8 --source-steps 20000 --output results/diagnostics/deep_cscg_factor_l23_v1
@@ -53,8 +60,12 @@ LN2 = np.log(2.)
 SIGMA2 = 0.5
 VARIANTS = ("A", "A2", "B", "C", "D", "E", "F")
 INPUTS = {"cat": "gaussian_obs", "prod": "gaussian_obs_prod"}
-ARMS = [f"nll_f{v}_{i}" for v in VARIANTS for i in INPUTS] + ["nll_mono_fm"]
+ARMS = [f"nll_f{v}_{i}" for v in VARIANTS for i in INPUTS] + ["nll_mono_fm", "nll_mono_k"]
 SNAPSHOT_EVERY = 10
+MONITOR_WALKS, MONITOR_STEPS = 2, 80
+# Phase 12 composer allocations over the level-23 vocabulary order (fixed before training; symmetric boundaries)
+ALLOCATIONS = {9: [1, 1, 1, 1, 1, 1, 1, 1, 1], 16: [1, 1, 2, 1, 2, 1, 2, 2, 4], 23: [1, 1, 3, 1, 2, 1, 3, 2, 9],
+               30: [1, 1, 4, 1, 2, 1, 4, 2, 14], 40: [1, 1, 6, 1, 3, 1, 6, 3, 18]}
 
 
 def parse(name):
@@ -62,18 +73,60 @@ def parse(name):
     return v, i
 
 
+def prototype_allocation(clones, rule="half"):
+    """'half' (Phase 12 default): P_o = 1 if K_o = 1, else max(2, ceil(K_o / 2)) (multi-clone classes keep several
+    prototypes, so the anchored continuous evidence does not cancel); 'full' (sensitivity control): one prototype
+    per clone. Classes without clones get none."""
+    if rule == "full":
+        return [int(c) for c in clones]
+    if rule != "half":
+        raise ValueError("prototype rule must be 'half' or 'full'")
+    return [0 if k == 0 else 1 if k == 1 else max(2, int(np.ceil(k / 2))) for k in (int(c) for c in clones)]
+
+
+def composer_clones(capacity):
+    return [int(c) for c in capacity.get("composer_clones", capacity["gt_clones"])]
+
+
 def composer_kwargs(capacity, kind):
-    gt = np.asarray(capacity["gt_clones"])
-    return dict(clone_counts=[int(c) for c in gt], proto_counts=[int(c) for c in np.ceil(gt / 2)], sigma2=SIGMA2)
+    clones = composer_clones(capacity)
+    return dict(clone_counts=clones, proto_counts=prototype_allocation(clones, capacity.get("prototype_rule", "half")),
+                sigma2=SIGMA2)
 
 
 def matched_mono_clones(vocabulary, counts, capacity, n_actions=4):
+    """Monolith whose transition parameters do not exceed the factor architecture's total (experts + composer
+    transitions + prototypes): grow the composer allocation, adding clones where the ground-truth allocation is
+    least covered."""
     target = fc.FactorComposerModel(vocabulary, n_actions, 0, counts, "gaussian_obs",
                                     **composer_kwargs(capacity, "gaussian_obs")).parameter_counts()["total"]
-    gt = np.asarray(capacity["gt_clones"], dtype=float); mono = gt.astype(int).copy()
+    gt = np.asarray(capacity["gt_clones"], dtype=float); mono = np.asarray(composer_clones(capacity), dtype=int).copy()
     while n_actions * int(mono.sum() + 1) ** 2 <= target:
         mono[np.lexsort((-gt, -(gt / mono)))[0]] += 1
     return [int(c) for c in mono], int(target)
+
+
+def monitor(model, walks, every):
+    """Training-time diagnostics on a few held-out walks (diagnostic only: no gradients reach the model)."""
+    sub = [dict(x=w[0][:MONITOR_STEPS + 1], a=w[1][:MONITOR_STEPS]) for w in walks[:MONITOR_WALKS]]
+
+    def callback(record):
+        if record["epoch"] % every and record["epoch"] != 1:
+            return
+        record.update({f"monitor_{k}": v for k, v in cp.evidence_diagnostics(model, sub).items()})
+        if model.experts_trainable:
+            dep, norm = cp.trained_dependence(model, sub, steps=MONITOR_STEPS, objective="nll")
+            record["monitor_contextual_dependence"], record["monitor_contextual_gradient_norm"] = dep, norm
+    return callback
+
+
+def initial_emission(model, walks):
+    """Continuous-emission statistics of the untrained composer (effective evidence strength per capacity)."""
+    sub = [dict(x=w[0], a=w[1]) for w in walks[:MONITOR_WALKS]]
+    with torch.no_grad():
+        out = dict(cp.prototype_statistics(model.composer))
+    out.update(cp.evidence_diagnostics(model, sub))
+    return out
 
 
 def pretrain(case_dir, seed, steps, stream, vocabulary, counts, train):
@@ -99,19 +152,19 @@ def pretrain(case_dir, seed, steps, stream, vocabulary, counts, train):
     return out
 
 
-def run_mono(case_dir, seed, steps, stream, clones, target, train, walks, gt, protocol, positions, n_obs):
+def run_mono(case_dir, seed, steps, stream, clones, target, train, walks, gt, protocol, positions, n_obs, arm="nll_mono_fm"):
     x, a = stream[0][:steps], stream[1][:steps - 1]
     model = dc.DeepCSCG("monolithic", n_obs, 4, seed, mono_clones=clones)
     hist = dc.train(model, x, a, dc.TrainConfig(**train))
     row, tensors, spatial = runner.evaluate(model, walks, gt, protocol, positions)
-    row.update(seed=seed, steps=steps, arm="nll_mono_fm", architecture="monolithic", objective="nll", mono_clones=clones,
+    row.update(seed=seed, steps=steps, arm=arm, architecture="monolithic", objective="nll", mono_clones=clones,
                factor_matched_target=target, parameters=model.parameter_count(), trainable_parameters=model.parameter_count(),
                train_seconds=hist[-1]["train_seconds"], adam_steps=hist[-1]["adam_steps"],
                train_nll_bits=hist[-1]["train_nll_bits"])
     runner.write_json(case_dir / "history.json", hist)
     np.savez_compressed(case_dir / "tensors.npz", output=tensors["output"], mono_clones=np.asarray(clones))
     runner.write_json(case_dir / "row.json", row)
-    print(f"done seed={seed} nll_mono_fm nll={row['nll_bits']:.4f} clones={sum(clones)}", flush=True)
+    print(f"done seed={seed} {arm} nll={row['nll_bits']:.4f} clones={sum(clones)}", flush=True)
     return row
 
 
@@ -123,6 +176,9 @@ def run_case(case_dir, level, seed, steps, name, train, stream, capacity, vocabu
     try:
         if name == "nll_mono_fm":
             return run_mono(case_dir, seed, steps, stream, *mono, train, walks, gt, protocol, positions, len(vocabulary))
+        if name == "nll_mono_k":
+            return run_mono(case_dir, seed, steps, stream, composer_clones(capacity), None, train, walks, gt, protocol,
+                            positions, len(vocabulary), arm=name)
         variant, inp = parse(name)
         kind = INPUTS[inp]
         x, a = stream[0][:steps], stream[1][:steps - 1]
@@ -140,9 +196,11 @@ def run_case(case_dir, level, seed, steps, name, train, stream, capacity, vocabu
         config = dj.JepaConfig(window=train["window"], segment_length=train["segment_length"], epochs=epochs,
                                learning_rate=train["learning_rate"])
         counts_p = model.parameter_counts()
+        emission0 = initial_emission(model, walks)
         history, _ = cp.train_composer(model, x, a, config, objective="nll",
                                        unfreeze_epoch=epochs // 2 if variant == "D" else None,
-                                       snapshot_every=SNAPSHOT_EVERY, alignment=variant in ("A", "A2", "C", "D"))
+                                       snapshot_every=SNAPSHOT_EVERY, alignment=variant in ("A", "A2", "C", "D"),
+                                       callback=monitor(model, walks, SNAPSHOT_EVERY))
         comp = model.composer
         walk_dicts = [dict(x=w[0], a=w[1]) for w in walks]
         rs = [cp.composer_walk(model, w["x"], w["a"]) for w in walk_dicts]
@@ -152,7 +210,8 @@ def run_case(case_dir, level, seed, steps, name, train, stream, capacity, vocabu
         torch.save(comp.state_dict(), case_dir / "composer.pt")
         last = history[-1]
         row = dict(level=level, seed=seed, steps=steps, arm=name, variant=variant, input=inp, composer_kind=kind,
-                   composer_kwargs=composer_kwargs(capacity, kind), counts=counts, nll_bits=composer_nll,
+                   composer_kwargs=composer_kwargs(capacity, kind), composer_clones=int(comp.K), counts=counts,
+                   initial_emission=emission0, nll_bits=composer_nll,
                    composer_nll_bits=composer_nll, expert_joint_nll_bits=joint_nll,
                    contextual_dependence=dep, contextual_gradient_norm=dep_norm,
                    parameters=counts_p["total"], trainable_parameters=counts_p["trainable"],
@@ -199,6 +258,12 @@ def main():
     p.add_argument("--walks", type=int, default=10)
     p.add_argument("--walk-length", type=int, default=500)
     p.add_argument("--evaluation-seed", type=int, default=10000)
+    p.add_argument("--composer-clones", nargs="+", type=int, choices=sorted(ALLOCATIONS),
+                   help="Phase 12 composer capacities (cases under composer=K/); default: Phase 10 layout")
+    p.add_argument("--prototype-rule", choices=("half", "full"), default="half",
+                   help="Phase 12 prototype allocation (full = one prototype per clone; sensitivity control)")
+    p.add_argument("--pretrained-from", type=Path,
+                   help="study whose level=*/seed=*/steps=*/pretrain checkpoints are linked instead of retrained")
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
@@ -211,7 +276,12 @@ def main():
                     pretrain_epochs=args.pretrain_epochs or args.epochs, rand_prob=args.rand_prob,
                     eval_rand_prob=args.rand_prob, source_steps=args.source_steps, walks=args.walks,
                     walk_length=args.walk_length, evaluation_seed=args.evaluation_seed, sigma2=SIGMA2,
-                    implementation=implementation, objective="composer causal next-observation NLL only")
+                    implementation=implementation, objective="composer causal next-observation NLL only",
+                    composer_clones=args.composer_clones,
+                    allocations={k: ALLOCATIONS[k] for k in args.composer_clones or []},
+                    prototypes={k: prototype_allocation(ALLOCATIONS[k], args.prototype_rule) for k in args.composer_clones or []},
+                    prototype_rule=args.prototype_rule,
+                    pretrained_from=str(args.pretrained_from) if args.pretrained_from else None)
     runner.write_json(output / "experiment.json", manifest)
     tasks = []
     for level in args.levels:
@@ -237,9 +307,16 @@ def main():
                                                   walks["gt_exact_per_walk"], walks["gt_action_per_walk"]):
             inc = np.argmax(np.asarray(incoming), axis=1)
             indexed.append((map_to_indices(vocabulary, np.asarray(x)), inc[1:], np.asarray(truth), gt_actions))
-        mono = matched_mono_clones(vocabulary, counts, capacity)
-        print(f"level {level}: expert clones row {counts[0]} col {counts[1]}; composer clones {capacity['gt_clones']}; "
-              f"factor-matched monolith {mono[0]} (sum {sum(mono[0])}, target {mono[1]} parameters)", flush=True)
+        variants = [(None, capacity)] if not args.composer_clones else [
+            (k, dict(capacity, composer_clones=ALLOCATIONS[k], prototype_rule=args.prototype_rule)) for k in args.composer_clones]
+        if args.composer_clones and len(ALLOCATIONS[9]) != len(vocabulary):
+            raise ValueError("Phase 12 allocations are defined for the 9-class level-23 vocabulary")
+        monos = {}
+        for k, cap in variants:
+            monos[k] = matched_mono_clones(vocabulary, counts, cap)
+            print(f"level {level}: expert clones row {counts[0]} col {counts[1]}; composer clones {composer_clones(cap)} "
+                  f"prototypes {prototype_allocation(composer_clones(cap))}; factor-matched monolith {monos[k][0]} "
+                  f"(sum {sum(monos[k][0])}, target {monos[k][1]} parameters)", flush=True)
         oracle = runner.oracle_model(gt, cell_obs, len(vocabulary))
         source_steps = args.source_steps or max(2000, max(args.steps))
         for seed in args.seeds:
@@ -249,12 +326,21 @@ def main():
                 raise ValueError(f"Level {level} seed {seed}: training stream fails the oracle data guard ({check:.3f} bits)")
             for steps in args.steps:
                 base = output / f"level={level}" / f"seed={seed}" / f"steps={steps}"
+                if args.pretrained_from and not (base / "pretrain").exists():
+                    source = (args.pretrained_from / f"level={level}" / f"seed={seed}" / f"steps={steps}" / "pretrain").resolve()
+                    if not (source / "pretrained.npz").exists():
+                        raise FileNotFoundError(f"no pretrained checkpoint at {source}")
+                    base.mkdir(parents=True, exist_ok=True); (base / "pretrain").symlink_to(source, target_is_directory=True)
                 pretrain(base / "pretrain", seed, steps, (sx, sa), vocabulary, counts,
                          dict(train, epochs=args.pretrain_epochs or args.epochs))
-                for name in args.arms:
-                    tasks.append((base / name, level, seed, steps, name, train, (sx, sa), capacity, vocabulary, counts,
-                                  indexed, gt, protocol, positions, T_cell, base / "pretrain", mono))
-    tasks.sort(key=lambda t: (t[4].startswith("nll_fA2"), t[2]), reverse=True)
+                for k, cap in variants:
+                    sub = base if k is None else base / f"composer={k}"
+                    for name in args.arms:
+                        if name == "nll_mono_k" and k is None:
+                            continue
+                        tasks.append((sub / name, level, seed, steps, name, train, (sx, sa), cap, vocabulary, counts,
+                                      indexed, gt, protocol, positions, T_cell, base / "pretrain", monos[k]))
+    tasks.sort(key=lambda t: (t[4].startswith("nll_fA2"), t[4].startswith("nll_fA"), t[2]), reverse=True)
     if args.workers == 1:
         rows = [run_case(*t) for t in tasks]
     else:

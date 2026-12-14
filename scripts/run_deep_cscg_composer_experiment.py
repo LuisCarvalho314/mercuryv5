@@ -9,6 +9,8 @@ Observation-NLL counterparts (identical architecture, initialisation, data, wind
 next-observation NLL of the composer's raw-observation marginal; no teacher):
   nll_ccomp_obs1, nll_ccomp_obsK
   nll_ccomp_obsK_fixed  control: both experts replaced by observation-only beliefs (uniform over C_k(x_t))
+  nll_ccomp_k{16,23,30}[_fixed]  Phase 12 follow-up: as nll_ccomp_obsK (random full-observation experts, end to end)
+                 with the underallocated composer allocation and prototype rule of run_deep_cscg_factor_experiment
 Cartesian-product continuous input (h = b1 (x) b2 on compatible pairs; bilinear evidence), same allocation:
   {nll,jepa}_pcomp_obsK      sigma^2 = 0.5 (as the concatenation composer)
   {nll,jepa}_pcomp_obsK_bw   sigma^2 = 0.0346, set before training so the initial within-class prototype LLR range
@@ -50,7 +52,8 @@ from mercury_runs.infrastructure.paper_precision import (  # noqa: E402
     exact_cartesian_reference_positions, exact_valid_sensorimotor_transitions, infer_num_actions_from_valid_transitions,
 )
 
-COMPOSER = ["jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free", "nll_ccomp_obs1", "nll_ccomp_obsK",
+UNDERALLOCATED = [f"nll_ccomp_k{k}{f}" for k in (16, 23, 30) for f in ("", "_fixed")]
+COMPOSER = UNDERALLOCATED + ["jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free", "nll_ccomp_obs1", "nll_ccomp_obsK",
             "nll_ccomp_obsK_fixed", "nll_pcomp_obsK", "jepa_pcomp_obsK", "nll_pcomp_obsK_bw", "jepa_pcomp_obsK_bw",
             "nll_pcomp_obsK_fixed", "nll_pcomp_obsK_bw_fixed"]
 MONO = ["nll_mono_ci", "jepa_mono_ci", "nll_mono_pm", "jepa_mono_pm"]
@@ -75,6 +78,10 @@ def composer_kwargs(name, capacity):
         return "pair_product", {}
     if base == "ccomp_obs1":
         return "gaussian_obs", dict(clone_counts=gt.tolist(), proto_counts=[1] * len(gt), sigma2=SIGMA2)
+    if base.startswith("ccomp_k"):
+        import run_deep_cscg_factor_experiment as fx
+        clones = fx.ALLOCATIONS[int(base[len("ccomp_k"):])]
+        return "gaussian_obs", dict(clone_counts=list(clones), proto_counts=fx.prototype_allocation(clones), sigma2=SIGMA2)
     if base == "ccomp_obsK":
         return "gaussian_obs", dict(clone_counts=gt.tolist(), proto_counts=half.tolist(), sigma2=SIGMA2)
     return "gaussian_free", dict(n_protos=int(half.sum()), n_clones=int(gt.sum()), sigma2=SIGMA2)
