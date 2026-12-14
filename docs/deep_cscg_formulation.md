@@ -530,6 +530,25 @@ F observation-only experts; each with concatenation and product input; plus a mo
 factor composer (41 clones, 6,724 parameters vs. 6,903 total for the concatenation composer). Frozen experts receive
 no gradient (tested); unfrozen experts receive the composer-NLL gradient through expert filtering only.
 
+**Transition fidelity (evaluation-only follow-up; `report_N5000/dynamics.md`).**
+
+| model | canonical TV |
+|---|---|
+| Four-expert pretrained product | 0.223 (0.243 / 0.221 / 0.206) |
+| GT-sized JEPA monolith | 0.384 |
+| GT-sized NLL monolith | 0.498 |
+| Best composer: pretrained, K = 40, 480 epochs | 0.443 |
+| Oracle composer, K = 40, 480 epochs | 0.518 |
+
+- The four-expert pretrained product beats every monolith on every seed. Its NLL advantage over the JEPA monolith,
+  by contrast, holds on 1/3 seeds.
+- The composer's own transition TV improves from 120 to 480 epochs in all arms. It does not depend on input quality:
+  the observation-only K = 40 composer scores 0.502. No composer is on any TV frontier.
+- Full-stack decoded dynamics and localisation hardly change for pretrained and oracle stacks. The 120 → 480 gain is
+  mainly the composer's own operator and prediction, not system-level dynamics.
+- East-expert TV is still falling at 960 pretraining epochs (0.473 → 0.221, 3/3 seeds), while sensor NLL changes
+  much less. This is the only measured case of continued dynamical learning at the end of the budget.
+
 **Limitations.** Three seeds; one environment in which cell dynamics factorise exactly; the sensory factorisation is
 given, not discovered; the composer is trained for the established 120 epochs, which is not converged for any arm
 (training NLL still falling at epoch 120; a 4×-epoch diagnostic is reported separately and is not part of the
