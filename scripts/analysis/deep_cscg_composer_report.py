@@ -33,7 +33,31 @@ ARMS = [("mono_gt", "nll", "NLL monolith GT (40)"), ("readout_product", "nll", "
         ("jepa_bilinear_gt", "composition", "5 bilinear |V|=40"), ("jepa_bilinear_pairs", "composition", "5 bilinear |V|=130"),
         ("jepa_dcomposer", "composer", "6 discrete composer (pairs)"), ("jepa_ccomp_obs1", "composer", "7 cont. composer, 1 proto/class"),
         ("jepa_ccomp_obsK", "composer", "8 cont. composer, ceil(GT/2) protos"), ("jepa_ccomp_free", "composer", "9 cont. composer, unconstrained")]
-LABEL = {a: l for a, _, l in ARMS}
+NLL_ARMS = [("mono_gt", "nll", "1 NLL monolith GT (40)"), ("nll_mono_ci", "nllc", "1' NLL monolith GT, composer init"),
+            ("nll_mono_pm", "nllc", "2 NLL monolith matched to composer (56)"), ("mono_matched", "nll", "2' NLL monolith matched to product (135)"),
+            ("readout_product", "nll", "3 NLL product readout"), ("product", "nll", "4 NLL discrete composer (pairs)"),
+            ("nll_ccomp_obs1", "nllc", "5 NLL cont. composer, 1 proto/class"),
+            ("nll_ccomp_obsK", "nllc", "6 NLL cont. composer, 23 protos"),
+            ("nll_ccomp_obsK_fixed", "nllc", "6c NLL cont. composer, observation-only experts"),
+            ("jepa_mono", "jepa", "7 JEPA monolith GT (40)"), ("jepa_mono_ci", "nllc", "7' JEPA monolith GT, composer init"),
+            ("jepa_mono_pm", "nllc", "8 JEPA monolith matched to composer (56)"),
+            ("jepa_mono_matched", "composition", "8' JEPA monolith matched (135)"),
+            ("jepa_ccomp_obs1", "composer", "9 JEPA cont. composer, 1 proto/class"),
+            ("jepa_ccomp_obsK", "composer", "10 JEPA cont. composer, 23 protos")]
+PAIRS = [("nll_ccomp_obsK", "nll_ccomp_obs1", "6 − 5 (contextual prototypes vs monolith-equivalent control)"),
+         ("nll_ccomp_obsK", "nll_mono_pm", "6 − 2 (vs composer-matched monolith)"),
+         ("nll_ccomp_obsK", "product", "6 − 4 (vs fixed-product discrete composer)"),
+         ("nll_ccomp_obsK", "nll_ccomp_obsK_fixed", "6 − 6c (trained experts vs observation-only experts)"),
+         ("nll_ccomp_obsK", "jepa_ccomp_obsK", "6 − 10 (NLL vs JEPA, same architecture)"),
+         ("nll_ccomp_obs1", "jepa_ccomp_obs1", "5 − 9 (NLL vs JEPA, monolith-equivalent)"),
+         ("nll_ccomp_obs1", "nll_mono_ci", "5 − 1' (exact-equivalence check, NLL)"),
+         ("jepa_ccomp_obs1", "jepa_mono_ci", "9 − 7' (exact-equivalence check, JEPA)"),
+         ("product", "readout_product", "4 − 3 (discrete composer vs product readout)")]
+PAIR_METRICS = [("heldout_nll_bits", "held-out NLL"), ("top_canonical_action_tv", "top TV"),
+                ("top_canonical_nonself_tv", "non-self TV"), ("composer_cell_info_frac", "info"),
+                ("open8_top", "open h=8"), ("composer_context16_position_accuracy", "k=16 acc."),
+                ("expert1_tv", "expert 1 TV"), ("expert2_tv", "expert 2 TV")]
+LABEL = {a: l for a, _, l in ARMS + NLL_ARMS}
 CONTEXTS = jr.CONTEXTS
 
 
@@ -62,6 +86,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("nll-run", "jepa-run", "composition-run", "composer-run", "dynamics", "abstractions", "output"):
         p.add_argument(f"--{name}", type=Path, required=True)
+    p.add_argument("--composer-nll-run", type=Path, help="observation-NLL composer run (variant nll)")
+    p.add_argument("--variant", choices=("jepa", "nll"), default="jepa")
     p.add_argument("--steps", type=int, default=5000)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--level", type=int, default=23)
@@ -73,9 +99,11 @@ def main():
     capacity = dc.capacity_table(cell_obs, positions, len(vocabulary), 4)
     walks, _, _ = dyn.load_walks(args.composer_run, args.level, km["eval_rand_prob"], km["evaluation_seed"], km["walks"],
                                  km["walk_length"], vocabulary)
-    runs = dict(nll=args.nll_run, jepa=args.jepa_run, composition=args.composition_run, composer=args.composer_run)
+    runs = dict(nll=args.nll_run, jepa=args.jepa_run, composition=args.composition_run, composer=args.composer_run,
+                nllc=args.composer_nll_run)
+    arms = NLL_ARMS if args.variant == "nll" else ARMS
     rows = []
-    for arm, source, _ in ARMS:
+    for arm, source, _ in arms:
         for seed in args.seeds:
             sub = f"level={args.level}/seed={seed}/steps={args.steps}/{arm}"
             case = runs[source] / sub
@@ -92,15 +120,18 @@ def main():
                                                 "final_composer_utilisation", "first_composer_utilisation",
                                                 "grad_expert1", "grad_expert2", "grad_composer_transition", "grad_prototypes",
                                                 "first_prototype_within_class_mean_distance", "prototype_within_class_mean_distance")})
-            if arm in ("jepa_mono", "jepa_mono_matched") and r["composer_nll_bits"] is None:
-                r["composer_nll_bits"] = row["nll_bits"]
             arch = dyn.ALIAS.get(arm, arm)
+            if (arch.startswith("mono") or arch == "product") and r["composer_nll_bits"] is None:
+                r["composer_nll_bits"] = row["nll_bits"]
+            r["heldout_nll_bits"] = r["composer_nll_bits"] if r["composer_nll_bits"] is not None else row["nll_bits"]
+            r["train_nll_bits"] = row.get("train_nll_bits", row.get("final_train_nll_bits"))
             model = dyn.build_model(arch, np.load(case / "tensors.npz"), capacity, len(vocabulary), seed)
             r.update(jr.collapse_metrics(model, arch, walks, len(positions)))
             d = {}
             if (args.dynamics / sub / "case.json").exists():
                 d = json.loads((args.dynamics / sub / "case.json").read_text())
-            rep = "mono" if arch.startswith("mono") else ("composer" if arm in dyn.COMPOSER_ARMS else
+            is_comp = arm in dyn.COMPOSER_ARMS or arch == "product"
+            rep = "mono" if arch.startswith("mono") else ("composer" if is_comp else
                                                           "composed_empirical" if dyn.is_composed(arm) else "joint_cond")
             r["rep"] = rep
             for key in ("canonical_action_tv", "canonical_nonself_tv", "canonical_purity", "canonical_node_recall",
@@ -115,14 +146,19 @@ def main():
                         and not isinstance(v, (list, dict)) and "_analytical_" not in k and "_empirical_" not in k:
                     r[k] = v
             if rep != "composer":
-                r["composer_cell_info_frac"] = d.get("composed_cell_info_frac")
+                r["composer_cell_info_frac"] = r.get("mono_cell_info_frac") if rep == "mono" else d.get("composed_cell_info_frac")
             for h in dyn.HORIZONS:
                 r[f"open{h}_top"] = d.get(f"open{h}_{rep}_position_accuracy")
                 r[f"open{h}_fullstack"] = d.get(f"open{h}_composer_fullstack_position_accuracy",
                                                 d.get(f"open{h}_composed_propagated_position_accuracy"))
                 r[f"open{h}_composer_obs_nll"] = d.get(f"open{h}_composer_obs_nll_bits", d.get(f"open{h}_mono_obs_nll_bits"))
-            if arm in dyn.COMPOSER_ARMS and d:
-                cm = dyn.load_composer(case, row, model, capacity, len(vocabulary), seed)
+                for les in ("lesion1", "lesion2", "lesion_both"):
+                    r[f"open{h}_{les}"] = d.get(f"open{h}_composer_{les}_position_accuracy")
+            for les in ("lesion1", "lesion2", "lesion_both"):
+                r[f"{les}_top_tv"] = d.get(f"composer_{les}_analytical_canonical_action_tv")
+            if is_comp and d:
+                cm = (dyn.product_composer(model, capacity, len(vocabulary), seed) if arch == "product" else
+                      dyn.load_composer(case, row, model, capacity, len(vocabulary), seed))
                 test_d = [cp.composer_walk(cm, w["x"], w["a"])["filtered"].argmax(1) for w in walks]
                 hard = dyn.canonical_hard_map(test_d, [w["pos"] for w in walks], cm.composer.K, len(positions))
                 r.update(composer_short_context(cm, walks, hard))
@@ -139,6 +175,9 @@ def main():
                     for ab in ("row", "col", "corner_region", "horizontal_boundary_distance", "physical"):
                         r[f"{rep_name}_{ab}_tv"] = s[ab]["tv"]
                         r[f"{rep_name}_{ab}_info"] = e["info"].get(ab)
+                for les in ("lesion1", "lesion2", "lesion_both"):
+                    if f"composer_{les}" in a:
+                        r[f"{les}_best"] = a[f"composer_{les}"]["best"]
                 top = a.get("composer") or a.get("mono") or a.get("composed_empirical") or a.get("joint_cond")
                 if top:
                     r["top_best"] = top["best"]
@@ -156,7 +195,7 @@ def main():
 
     def table(title, cols, note=""):
         L.extend([f"\n## {title}\n", note, "| arm | " + " | ".join(c[1] for c in cols) + " |", "|" + " --- |" * (1 + len(cols))])
-        for arm, _, label in ARMS:
+        for arm, _, label in arms:
             q = df[df.arm == arm]
             if q.empty:
                 continue
@@ -169,12 +208,42 @@ def main():
                 else:
                     cells.append(", ".join(f"{k} {v}" for k, v in q[c].value_counts().items()))
             L.append(f"| {label} | " + " | ".join(cells) + " |")
+    if args.variant == "nll":
+        L[0] = f"# CSCG composer under observation NLL vs JEPA — level {args.level}, N = {args.steps}, seeds {args.seeds}\n"
+        L.append("\n## Paired comparisons (per seed: A − B; lower is better for NLL and TV)\n")
+        L.append("| comparison | " + " | ".join(m[1] for m in PAIR_METRICS) + " |")
+        L.append("|" + " --- |" * (1 + len(PAIR_METRICS)))
+        for a1, a2, label in PAIRS:
+            q1 = df[df.arm == a1].set_index("seed"); q2 = df[df.arm == a2].set_index("seed")
+            common = q1.index.intersection(q2.index)
+            if not len(common):
+                continue
+            cells = []
+            for m, _ in PAIR_METRICS:
+                if m not in df or q1.loc[common, m].isna().any() or q2.loc[common, m].isna().any():
+                    cells.append("—"); continue
+                dlt = (q1.loc[common, m].astype(float) - q2.loc[common, m].astype(float)).values
+                cells.append(" / ".join(f"{v:+.3f}" for v in dlt))
+            L.append(f"| {label} | " + " | ".join(cells) + " |")
+        L.append("\n## Per-seed values\n")
+        per = [("heldout_nll_bits", "held-out NLL"), ("train_nll_bits", "train NLL"), ("top_canonical_action_tv", "top TV"),
+               ("expert1_tv", "expert 1 TV"), ("expert2_tv", "expert 2 TV"), ("composer_cell_info_frac", "info"),
+               ("open8_top", "open h=8"), ("lesion_both_composer_tv", "Δbelief both lesioned")]
+        L.append("| arm | " + " | ".join(p_[1] for p_ in per) + " |"); L.append("|" + " --- |" * (1 + len(per)))
+        for arm, _, label in arms:
+            q = df[df.arm == arm].sort_values("seed")
+            if q.empty:
+                continue
+            L.append(f"| {label} | " + " | ".join(
+                " / ".join("—" if (c not in q or pd.isna(v)) else f"{float(v):.3f}" for v in (q[c] if c in q else [None] * len(q)))
+                for c, _ in per) + " |")
     table("Capacity and cost", [("parameters_expert1", "expert 1"), ("parameters_expert2", "expert 2"),
                                 ("parameters_composer_transition", "composer T"), ("parameters_composer_emission", "prototype params"),
                                 ("parameters_composition", "stateless composition"), ("parameters", "total"),
                                 ("composer_clones", "composer clones"), ("prototypes", "prototypes"), ("adam_steps", "Adam steps"),
                                 ("train_seconds", "train s")])
-    table("Objective and coupling", [("train_loss", "final JEPA loss"), ("train_latent_kl", "latent part"),
+    table("Objective and coupling", [("train_nll_bits", "final train NLL (bits)"), ("heldout_nll_bits", "held-out NLL (bits)"),
+                                     ("train_loss", "final loss"), ("train_latent_kl", "latent part"),
                                      ("train_nll_composer", "implicit raw-obs NLL"), ("contextual_dependence", "within-class coupling"),
                                      ("contextual_gradient_norm", "|dL/dh1|"), ("grad_expert1", "grad expert 1"),
                                      ("grad_expert2", "grad expert 2"), ("grad_composer_transition", "grad composer T"),
@@ -209,13 +278,25 @@ def main():
         ("expert2_within_obs_effective_fraction", "expert 2"), ("expert1_cell_info_frac", "expert 1 info"),
         ("expert2_cell_info_frac", "expert 2 info"), ("pair_cell_info_frac", "pair info"), ("redundancy", "redundancy"),
         ("expert1_transition_row_entropy_bits", "expert 1 T row H"), ("mono_cell_info_frac", "monolith info")])
+    table("Continuous evidence versus recurrent prior (aliased steps; TV within the observed class)", [
+        ("composer_evidence_shift_tv", "TV(prior, posterior)"), ("composer_prior_shift_tv", "TV(uniform, prior)"),
+        ("composer_evidence_only_tv", "TV(uniform, evidence)"), ("composer_llr_range_nats", "within-class prototype LLR range (nats)")],
+          "Evidence shift: how far the experts' evidence moves the composer belief given its transition prior. Prior shift: "
+          "how much the recurrent prior says beyond observation identity. Evidence only: what the evidence alone says.\n")
+    table("Lesions: open loop and abstraction identification", [
+        ("lesion1_top_tv", "TV lesion 1"), ("lesion2_top_tv", "TV lesion 2"), ("lesion_both_top_tv", "TV both"),
+        ("open8_top", "open h=8 intact"), ("open8_lesion1", "open h=8 lesion 1"), ("open8_lesion2", "lesion 2"),
+        ("open8_lesion_both", "both"), ("top_best", "abstraction intact"), ("lesion1_best", "lesion 1"),
+        ("lesion2_best", "lesion 2"), ("lesion_both_best", "both")],
+          "Lesioned representations keep the composer's transition tensor; only the filtered beliefs change.\n")
     table("Functional dependence (lesion = observation-compatible uniform expert beliefs)", [
         ("lesion1_composer_tv", "Δbelief TV lesion 1"), ("lesion2_composer_tv", "lesion 2"), ("lesion_both_composer_tv", "both"),
         ("composer_cell_info_frac", "info intact"), ("lesion1_composer_cell_info_frac", "info lesion 1"),
         ("lesion2_composer_cell_info_frac", "info lesion 2"), ("lesion_both_composer_cell_info_frac", "info both"),
         ("composer_position_accuracy", "decoded position acc. intact"), ("lesion_both_composer_position_accuracy", "acc. both lesioned"),
         ("lesion1_composer_canonical_action_tv", "TV lesion 1"), ("lesion_both_composer_canonical_action_tv", "TV both"),
-        ("composer_nll_bits", "NLL intact"), ("lesion1_composer_nll_bits", "NLL lesion 1"), ("lesion_both_composer_nll_bits", "NLL both")])
+        ("composer_nll_bits", "NLL intact"), ("lesion1_composer_nll_bits", "NLL lesion 1"),
+        ("lesion2_composer_nll_bits", "NLL lesion 2"), ("lesion_both_composer_nll_bits", "NLL both")])
     table("Abstract dynamics (frozen calibration alignment; identification criteria unchanged)", [
         ("expert1_best", "expert 1"), ("expert2_best", "expert 2"), ("top_best", "top representation"),
         ("expert1_row_tv", "expert 1 row TV"), ("expert2_row_tv", "expert 2 row TV"), ("expert1_col_info", "expert 1 col info"),

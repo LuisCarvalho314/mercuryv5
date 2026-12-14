@@ -23,6 +23,13 @@ Gaussian evidence is log-linear in h up to a term shared by all prototypes:
 i.e. a constrained affine map (rows mu_m/s2 on the belief simplices, bias tied to the norm) shared by the
 clones of a prototype -- the same per-step family as softmax(W h + c), so any difference from stateless
 projections comes from the recurrent prior, prototype tying and the mask, not from 'Gaussianity'.
+
+Objectives (train_composer(objective=...)):
+  jepa  as above.
+  nll   causal next-observation NLL of the composer: p(x_{t+1}) = sum_{k: o_c(k) = x_{t+1}} (T_c[a_t]^T b_t)(k),
+        b_t built from expert beliefs that saw x_{<=t} only; no teacher, no EMA. Raw-anchored kinds only.
+fixed_experts=True replaces both experts' beliefs by observation-only (uniform over C_k(x_t)) vectors during
+training and inference (control: the composer can only use observation identity).
 """
 from __future__ import annotations
 
@@ -156,8 +163,9 @@ class Composer(torch.nn.Module):
 
 
 class ComposerModel(torch.nn.Module):
-    def __init__(self, n_obs, n_actions, seed, expert_clones, kind, **composer_kwargs):
+    def __init__(self, n_obs, n_actions, seed, expert_clones, kind, fixed_experts=False, **composer_kwargs):
         super().__init__()
+        self.fixed_experts = bool(fixed_experts)
         self.experts_model = DeepCSCG("readout_product", n_obs, n_actions, seed, expert_clones=[expert_clones] * 2)
         e = self.experts_model.experts
         self.composer = Composer(kind, e[0].clone_obs.numpy(), e[1].clone_obs.numpy(), n_obs, n_actions, seed,
@@ -168,14 +176,14 @@ class ComposerModel(torch.nn.Module):
         return self.experts_model.experts
 
     def parameter_groups(self):
-        g = {f"expert{k + 1}": [e.W] for k, e in enumerate(self.experts)}
+        g = {} if self.fixed_experts else {f"expert{k + 1}": [e.W] for k, e in enumerate(self.experts)}
         g["composer_transition"] = [self.composer.W]
         if self.composer.continuous:
             g["prototypes"] = [self.composer.theta]
         return g
 
     def parameter_counts(self):
-        out = {f"expert{k + 1}": int(e.W.numel()) for k, e in enumerate(self.experts)}
+        out = {} if self.fixed_experts else {f"expert{k + 1}": int(e.W.numel()) for k, e in enumerate(self.experts)}
         out.update(self.composer.parameter_counts())
         out["total"] = sum(out.values())
         return out
@@ -232,10 +240,7 @@ def window_loss(model, log_f, log_c, teacher, t_state, X, A, w0, w1, lookahead):
     occ_c = torch.zeros(comp.K, dtype=torch.float64)
     occ_e = [torch.zeros(layer.n_states, dtype=torch.float64) for layer in ls]
     for t in range(w0, w1):
-        new_f = []
-        for layer, lf, lT in zip(ls, log_f, logs_T):
-            _, nf = filter_step(layer, lf, A[:, t], X[:, t + 1], lT)
-            new_f.append(nf)
+        new_f = expert_beliefs(model, log_f, A[:, t], X[:, t + 1], logs_T)
         log_p = comp.predict(log_c, A[:, t], params["log_T"])             # student: x_{<=t}, h_{<=t} only
         terms = composer_terms(comp, log_p, log_q[t + 1 - w0], X[:, t + 1])
         total = total + terms["loss"].sum()
@@ -252,6 +257,46 @@ def window_loss(model, log_f, log_c, teacher, t_state, X, A, w0, w1, lookahead):
                 occ_e[k] += nf.exp().sum(0)
     count = (w1 - w0) * B
     return total / count, sums, log_f, log_c, new_t_state, dict(count=count, occ_c=occ_c, occ_e=occ_e)
+
+
+def observation_only(layer, x):
+    """Uniform belief over C_k(x): observation identity only."""
+    return Layer.normalise(layer.obs_mask[x].clone())
+
+
+def expert_beliefs(model, log_f, action, x_next, logs_T):
+    if model.fixed_experts:
+        return [observation_only(layer, x_next) for layer in model.experts]
+    return [filter_step(layer, lf, action, x_next, lT)[1] for layer, lf, lT in zip(model.experts, log_f, logs_T)]
+
+
+def nll_window_loss(model, log_f, log_c, X, A, w0, w1):
+    """Causal next-observation NLL of the composer over one TBPTT window. At step t the composer prediction
+    is formed from b^c_t (which saw x_{<=t} through the experts' beliefs) before any layer sees x_{t+1}."""
+    comp, ls = model.composer, list(model.experts)
+    if comp.kind == "gaussian_free":
+        raise ValueError("the unconstrained composer has no raw-observation predictive")
+    B = X.shape[0]; rows = torch.arange(B)
+    params = comp.params()
+    logs_T = [layer.log_T() for layer in ls]
+    total, sums = 0., {}
+    occ_c = torch.zeros(comp.K, dtype=torch.float64)
+    occ_e = [torch.zeros(layer.n_states, dtype=torch.float64) for layer in ls]
+    for t in range(w0, w1):
+        log_p = comp.predict(log_c, A[:, t], params["log_T"])
+        nll = -comp.obs_log_prob(log_p)[rows, X[:, t + 1]]
+        total = total + nll.sum()
+        new_f = expert_beliefs(model, log_f, A[:, t], X[:, t + 1], logs_T)
+        log_c = comp.update(log_p, new_f[0], new_f[1], X[:, t + 1], params)
+        log_f = new_f
+        with torch.no_grad():
+            sums["nll"] = sums.get("nll", 0.) + float(nll.sum())
+            pc = log_c.exp(); occ_c += pc.sum(0)
+            sums["student_entropy"] = sums.get("student_entropy", 0.) + float(-(pc * torch.where(pc > 0, log_c, torch.zeros_like(pc))).sum())
+            for k, nf in enumerate(new_f):
+                occ_e[k] += nf.exp().sum(0)
+    count = (w1 - w0) * B
+    return total / count, sums, log_f, log_c, dict(count=count, occ_c=occ_c, occ_e=occ_e)
 
 
 def within_class_utilisation(clone_obs, occupancy):
@@ -283,7 +328,12 @@ def prototype_statistics(comp, mu=None):
     return out
 
 
-def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None):
+def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None, objective="jepa"):
+    """objective 'jepa' (EMA teacher, latent KL) or 'nll' (causal next-observation NLL; no teacher). The
+    optimiser, windows, segments, epochs and detaching are identical. Returns (history, teacher or None)."""
+    if objective not in ("jepa", "nll"):
+        raise ValueError("objective must be 'jepa' or 'nll'")
+    jepa = objective == "jepa"
     torch.set_num_threads(1)
     x = np.asarray(x, dtype=np.int64); a = np.asarray(a, dtype=np.int64)
     if len(a) != len(x) - 1:
@@ -300,6 +350,8 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
     history, started, steps = [], time.perf_counter(), 0
     for epoch in range(config.epochs):
         log_f = init_beliefs(model.experts_model, X[:, 0])
+        if model.fixed_experts:
+            log_f = [observation_only(layer, X[:, 0]) for layer in ls]
         with torch.no_grad():
             t_params = Composer.as_params(teacher["composer"])
             t_state = dict(experts=[lf.detach().clone() for lf in log_f],
@@ -312,10 +364,13 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
         for w0 in range(0, L - 1, config.window):
             w1 = min(w0 + config.window, L - 1)
             optimiser.zero_grad()
-            loss, sums, log_f, log_c, t_state, stats = window_loss(model, log_f, log_c, teacher, t_state, X, A, w0, w1,
-                                                                   config.teacher_lookahead)
+            if jepa:
+                loss, sums, log_f, log_c, t_state, stats = window_loss(model, log_f, log_c, teacher, t_state, X, A, w0, w1,
+                                                                       config.teacher_lookahead)
+            else:
+                loss, sums, log_f, log_c, stats = nll_window_loss(model, log_f, log_c, X, A, w0, w1)
             if not torch.isfinite(loss):
-                raise NumericalInstabilityError(f"Nonfinite JEPA loss at epoch {epoch}, window {w0}")
+                raise NumericalInstabilityError(f"Nonfinite {objective} loss at epoch {epoch}, window {w0}")
             loss.backward()
             for g, params in groups.items():
                 if any(p.grad is None or not torch.all(torch.isfinite(p.grad)) for p in params):
@@ -323,12 +378,15 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
                 grads[f"grad_{g}"] += float(torch.sqrt(sum((p.grad ** 2).sum() for p in params)))
             optimiser.step()
             with torch.no_grad():
-                for k, layer in enumerate(ls):
+                for k, layer in enumerate(ls if jepa else []):
                     teacher["experts"][k] = tau * teacher["experts"][k] + (1 - tau) * layer.log_T().exp()
-                new = comp.ema_state()
-                teacher["composer"] = {k: tau * v + (1 - tau) * new[k] for k, v in teacher["composer"].items()}
+                if jepa:
+                    new = comp.ema_state()
+                    teacher["composer"] = {k: tau * v + (1 - tau) * new[k] for k, v in teacher["composer"].items()}
             steps += 1; windows += 1
             log_f = [lf.detach() for lf in log_f]; log_c = log_c.detach()
+            if not jepa:
+                totals["loss"] = totals.get("loss", 0.) + float(loss) * stats["count"]
             for k_, v in sums.items():
                 totals[k_] = totals.get(k_, 0.) + v
             occ_c += stats["occ_c"]
@@ -342,6 +400,9 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
             gap.append(float((teacher["composer"]["log_T"] - comp.log_T().exp()).abs().sum(-1).mean() / 2))
             pstats = prototype_statistics(comp)
         eff = [effective_clones(layer, occ) for layer, occ in zip(ls, occ_e)]
+        if not jepa:
+            totals["nll_bits"] = totals["nll"] / math.log(2)
+            gap = None
         record = dict(epoch=epoch + 1, adam_steps=steps, train_seconds=time.perf_counter() - started,
                       **{f"train_{k}": v / transitions for k, v in totals.items()},
                       transition_row_entropy=row_entropy, teacher_student_tv=gap,
@@ -352,6 +413,8 @@ def train_composer(model: ComposerModel, x, a, config: JepaConfig, callback=None
         history.append(record)
         if callback:
             callback(record)
+    if not jepa:
+        return history, None
     return history, dict(experts=[t.numpy() for t in teacher["experts"]],
                          composer={k: v.numpy() for k, v in teacher["composer"].items()})
 
@@ -376,7 +439,7 @@ def composer_walk(model: ComposerModel, x, a, lesion=(), params=None):
     H = []
     for k, e in enumerate(model.experts):
         b = torch.as_tensor(f["expert_beliefs"][k])
-        if k in lesion:
+        if k in lesion or model.fixed_experts:
             b = _within_class_uniform(b, e.clone_obs)
         H.append(torch.log(b).clamp_min(NEG_INF))
     X = torch.as_tensor(np.asarray(x, dtype=np.int64)); Aa = torch.as_tensor(np.asarray(a, dtype=np.int64))
@@ -413,13 +476,16 @@ def full_stack_open_loop(model, b_c, b1, b2, actions, params=None):
 
 
 # --------------------------------------------------------------------------- contextual coupling
-def sequence_loss(comp, params, H1, H2, X, A, log_q, log_c0):
+def sequence_loss(comp, params, H1, H2, X, A, log_q, log_c0, objective="jepa"):
     """Composer JEPA loss over a sequence given expert log-belief sequences H_k [B, n+1, N_k] (H_k[:, u]
     incorporates x_u), targets log_q [n, B, K] for steps 1..n, initial composer log belief at step 0."""
     log_c, total = log_c0, 0.
     for t in range(A.shape[1]):
         lp = comp.predict(log_c, A[:, t], params["log_T"])
-        total = total + composer_terms(comp, lp, log_q[t], X[:, t + 1])["loss"].sum()
+        if objective == "nll":
+            total = total - comp.obs_log_prob(lp)[torch.arange(X.shape[0]), X[:, t + 1]].sum()
+        else:
+            total = total + composer_terms(comp, lp, log_q[t], X[:, t + 1])["loss"].sum()
         log_c = comp.update(lp, H1[:, t + 1], H2[:, t + 1], X[:, t + 1], params)
     return total
 
@@ -434,7 +500,7 @@ def within_class_redistribute(lb, obs, rng):
     return torch.log(flat.reshape(b.shape)).clamp_min(NEG_INF)
 
 
-def contextual_dependence(comp, params, H1, H2, X, A, log_q, log_c0, obs2, seed=0):
+def contextual_dependence(comp, params, H1, H2, X, A, log_q, log_c0, obs2, seed=0, objective="jepa"):
     """Relative change of dL/dH1 (whole sequence) when expert 2's beliefs are redistributed within
     observation classes (class marginals fixed). Returns (value, grad norm)."""
     rng = np.random.default_rng(seed)
@@ -442,14 +508,14 @@ def contextual_dependence(comp, params, H1, H2, X, A, log_q, log_c0, obs2, seed=
 
     def grad(h2):
         h1 = H1.detach().clone().requires_grad_(True)
-        sequence_loss(comp, params, h1, h2, X, A, log_q, log_c0.detach()).backward()
+        sequence_loss(comp, params, h1, h2, X, A, log_q, log_c0.detach(), objective).backward()
         return h1.grad.clone()
     g = grad(H2.detach()); g2 = grad(within_class_redistribute(H2.detach(), obs2, rng))
     n = float(g.norm())
     return (float((g - g2).norm()) / n if n > 1e-12 else 0.), n      # no gradient reaches expert 1: no coupling
 
 
-def trained_dependence(model: ComposerModel, walks, teacher_composer=None, steps=80, seed=0):
+def trained_dependence(model: ComposerModel, walks, teacher_composer=None, steps=80, seed=0, objective="jepa"):
     """Contextual coupling of a trained model on held-out walks: targets are the (teacher) composer
     smoothing posteriors over the first `steps` transitions of each walk; expert beliefs are the trained
     experts' filtered beliefs. Returns (relative gradient change, gradient norm)."""
@@ -465,4 +531,53 @@ def trained_dependence(model: ComposerModel, walks, teacher_composer=None, steps
         log_q, _ = smooth_with_evidence(comp, params["log_T"], lc0, log_E, A)
     student = comp.params()
     return contextual_dependence(comp, student, H1, H2, X, A, log_q[1:], comp.init(H1[:, 0], H2[:, 0], X[:, 0], student),
-                                 model.experts[1].clone_obs, seed)
+                                 model.experts[1].clone_obs, seed, objective)
+
+
+# --------------------------------------------------------------------------- evidence versus transition prior
+@torch.no_grad()
+def evidence_diagnostics(model: ComposerModel, walks, lesion=()):
+    """Strength of the continuous evidence relative to the composer's recurrent prior, at steps whose
+    observation class has more than one composer clone (elsewhere both are trivially 0). Per step t+1:
+      prior     = Norm[(T^T b_t) * M]          evidence = Norm[l * M]          uniform = Norm[M]
+      posterior = Norm[(T^T b_t) * l * M]
+    evidence_shift_tv   TV(prior, posterior): how far the evidence moves the belief given the prior
+    prior_shift_tv      TV(uniform, prior): how much the recurrent prior says beyond observation identity
+    evidence_only_tv    TV(uniform, evidence): how much the evidence alone says beyond observation identity
+    llr_range_nats      max - min prototype log-evidence among the class's prototypes (classes with >1 prototype)
+    """
+    comp = model.composer
+    if not comp.continuous:
+        return {}
+    params = comp.params()
+    counts = np.bincount(comp.clone_obs.numpy(), minlength=comp.n_obs)
+    pcounts = np.bincount(comp.proto_obs.numpy(), minlength=comp.n_obs)
+    acc = {k: [] for k in ("evidence_shift_tv", "prior_shift_tv", "evidence_only_tv", "llr_range_nats")}
+    for w in walks:
+        r = composer_walk(model, w["x"], w["a"], lesion=lesion, params=params)
+        x = np.asarray(w["x"])
+        H = [torch.log(torch.as_tensor(h)).clamp_min(NEG_INF) for h in r["expert_filtered"]]
+        prior_all = torch.as_tensor(r["predicted"])                                       # [T-1, K] for steps 1..T-1
+        keep = counts[x[1:]] > 1
+        if not keep.any():
+            continue
+        idx = np.nonzero(keep)[0]
+        xs = torch.as_tensor(x[1:][idx])
+        M = (comp.obs_mask[xs] == 0).double()
+        le = comp.log_evidence(H[0][1:][idx], H[1][1:][idx], params)
+        lev = torch.exp(le - le.max(-1, keepdim=True).values) * M
+        prior = prior_all[idx] * M
+        def nrm(v):
+            return v / v.sum(-1, keepdim=True)
+        pr, ev, un, po = nrm(prior), nrm(lev), nrm(M), nrm(prior * lev)
+        acc["evidence_shift_tv"].append((0.5 * (po - pr).abs().sum(-1)).numpy())
+        acc["prior_shift_tv"].append((0.5 * (pr - un).abs().sum(-1)).numpy())
+        acc["evidence_only_tv"].append((0.5 * (ev - un).abs().sum(-1)).numpy())
+        multi = pcounts[x[1:][idx]] > 1
+        if multi.any():
+            lp = comp.log_proto_evidence(H[0][1:][idx][multi], H[1][1:][idx][multi], params["mu"])
+            pm = comp.proto_obs[None] == xs[multi][:, None]
+            hi = torch.where(pm, lp, torch.full_like(lp, -math.inf)).max(-1).values
+            lo = torch.where(pm, lp, torch.full_like(lp, math.inf)).min(-1).values
+            acc["llr_range_nats"].append((hi - lo).numpy())
+    return {k: float(np.concatenate(v).mean()) for k, v in acc.items() if v}

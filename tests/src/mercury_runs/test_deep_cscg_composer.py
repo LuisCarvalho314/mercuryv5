@@ -223,3 +223,154 @@ def test_gradient_step_reduces_window_loss(kind):
         for p in m.parameters():
             p.sub_(1e-2 * p.grad)
     assert float(loss()) < float(l0)
+
+
+# --------------------------------------------------------------------------- observation-NLL objective
+def nll_loss(m, X, Aa, w1=None):
+    log_f = dj.init_beliefs(m.experts_model, X[:, 0])
+    log_c = m.composer.init(log_f[0], log_f[1], X[:, 0], m.composer.params())
+    return cp.nll_window_loss(m, log_f, log_c, X, Aa, 0, w1 or Aa.shape[1])[0]
+
+
+def predictive(m, x, a):
+    """Composer raw-observation predictive at every step of one sequence: [T-1, n_obs]."""
+    X = torch.as_tensor(x)[None]; Aa = torch.as_tensor(a)[None]; comp = m.composer; params = comp.params()
+    log_f = dj.init_beliefs(m.experts_model, X[:, 0]); log_c = comp.init(log_f[0], log_f[1], X[:, 0], params)
+    logs_T = [e.log_T() for e in m.experts]; out = []
+    for t in range(Aa.shape[1]):
+        lp = comp.predict(log_c, Aa[:, t], params["log_T"])
+        out.append(comp.obs_log_prob(lp)[0])
+        nf = cp.expert_beliefs(m, log_f, Aa[:, t], X[:, t + 1], logs_T)
+        log_c = comp.update(lp, nf[0], nf[1], X[:, t + 1], params); log_f = nf
+    return torch.stack(out)
+
+
+@pytest.mark.parametrize("kind", ["gaussian_obs", "pair_product"])
+def test_nll_is_marginal_of_predicted_composer_belief(kind):
+    m = model(kind); rng = np.random.default_rng(3)
+    x = rng.integers(N_OBS, size=15); a = rng.integers(A, size=14)
+    with torch.no_grad():
+        P = predictive(m, x, a)
+        r = cp.composer_walk(m, x, a)
+    np.testing.assert_allclose(P.exp().sum(-1).numpy(), 1., atol=1e-12)             # a distribution over x_{t+1}
+    np.testing.assert_allclose(P[np.arange(14), x[1:]].numpy(), r["log_p"], atol=1e-12)
+    pred = torch.as_tensor(r["predicted"]); co = m.composer.clone_obs
+    manual = torch.stack([pred[:, co == o].sum(-1) for o in range(N_OBS)], -1)      # sum_{k: o_c(k) = o} hat b(k)
+    np.testing.assert_allclose(P.exp().numpy(), manual.numpy(), atol=1e-12)
+    with torch.no_grad():
+        loss = nll_loss(m, torch.as_tensor(x)[None], torch.as_tensor(a)[None])
+    np.testing.assert_allclose(float(loss), -r["log_p"].mean(), atol=1e-12)
+
+
+def test_nll_prediction_does_not_see_target():
+    m = model("gaussian_obs"); rng = np.random.default_rng(6)
+    x = rng.integers(N_OBS, size=12); a = rng.integers(A, size=11)
+    x2 = x.copy(); x2[6:] = (x2[6:] + 1) % N_OBS                 # change x_6 onwards
+    with torch.no_grad():
+        P, P2 = predictive(m, x, a), predictive(m, x2, a)
+    torch.testing.assert_close(P[:6], P2[:6])                  # predictions of x_1..x_6 unchanged (incl. of x_6)
+    assert not torch.allclose(P[6], P2[6])
+
+
+def test_one_prototype_composer_equals_monolith_under_nll():
+    m = model("gaussian_obs", protos=(1, 1, 1)); X, Aa = window(m, B=3, T=15)
+    mono = dc.DeepCSCG("monolithic", N_OBS, A, 0, mono_clones=list(GT))
+    with torch.no_grad():
+        mono.output.W.copy_(m.composer.W)
+    loss_c = nll_loss(m, X, Aa)
+    state = mono.init_state(X[:, 0]); total = 0.
+    for t in range(Aa.shape[1]):
+        state, out = mono.step(state, Aa[:, t], X[:, t + 1], X[:, t]); total = total - out.log_p.sum()
+    loss_m = total / X.shape[0] / Aa.shape[1]
+    torch.testing.assert_close(loss_c, loss_m, rtol=0, atol=1e-12)
+    loss_c.backward(); loss_m.backward()
+    torch.testing.assert_close(m.composer.W.grad, mono.output.W.grad, rtol=0, atol=1e-12)
+    assert all(float(e.W.grad.abs().max()) < 1e-12 for e in m.experts)          # experts receive no gradient
+    assert float(m.composer.theta.grad.abs().max()) < 1e-12
+
+
+def test_one_prototype_composer_equals_monolith_under_jepa():
+    m = model("gaussian_obs", protos=(1, 1, 1)); X, Aa = window(m, B=3, T=15)
+    mono = dc.DeepCSCG("monolithic", N_OBS, A, 0, mono_clones=list(GT))
+    with torch.no_grad():
+        mono.output.W.copy_(m.composer.W)
+    comp = m.composer
+    teacher = dict(experts=[e.log_T().exp().detach().clone() for e in m.experts], composer=comp.ema_state())
+    log_f = dj.init_beliefs(m.experts_model, X[:, 0]); tp = cp.Composer.as_params(teacher["composer"])
+    t_state = dict(experts=[lf.clone() for lf in log_f], composer=comp.init(log_f[0], log_f[1], X[:, 0], tp).detach())
+    log_c = comp.init(log_f[0], log_f[1], X[:, 0], comp.params())
+    loss_c = cp.window_loss(m, log_f, log_c, teacher, t_state, X, Aa, 0, 10, 4)[0]
+    lf_m = dj.init_beliefs(mono, X[:, 0])
+    loss_m = dj.window_loss(mono, "mono", lf_m, [tp["log_T"]], [lf.detach() for lf in lf_m], X, Aa, 0, 10, 4)[0]
+    torch.testing.assert_close(loss_c, loss_m, rtol=0, atol=1e-10)
+    loss_c.backward(); loss_m.backward()
+    torch.testing.assert_close(comp.W.grad, mono.output.W.grad, rtol=0, atol=1e-10)
+
+
+def test_pair_product_composer_equals_deep_cscg_product_under_nll():
+    m = model("pair_product"); X, Aa = window(m, B=2, T=12)
+    ref = dc.DeepCSCG("product", N_OBS, A, 0, expert_clones=[list(CLONES)] * 2)
+    for e, f in zip(m.experts, ref.experts):
+        torch.testing.assert_close(e.W, f.W)                    # identical initialisations
+    torch.testing.assert_close(m.composer.W, ref.output.W)
+    loss_c = nll_loss(m, X, Aa)
+    state = ref.init_state(X[:, 0]); total = 0.
+    for t in range(Aa.shape[1]):
+        state, out = ref.step(state, Aa[:, t], X[:, t + 1], X[:, t]); total = total - out.log_p.sum()
+    torch.testing.assert_close(loss_c, total / X.shape[0] / Aa.shape[1], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("kind", ["gaussian_obs", "pair_product"])
+def test_nll_gradients_reach_every_component(kind):
+    m = model(kind); X, Aa = window(m)
+    nll_loss(m, X, Aa).backward()
+    for g, ps in m.parameter_groups().items():
+        assert float(sum((p.grad ** 2).sum() for p in ps)) > 1e-12, g
+
+
+def test_nll_contextual_coupling():
+    for protos, positive in (((2, 2, 1), True), ((1, 1, 1), False)):
+        m = model("gaussian_obs", protos=protos); X, Aa = window(m, B=4, T=14)
+        lb = [expert_beliefs(m, X[b], seed=10 + b) for b in range(4)]
+        H1 = torch.stack([l[0] for l in lb]); H2 = torch.stack([l[1] for l in lb])
+        comp = m.composer; params = comp.params()
+        c0 = comp.init(H1[:, 0], H2[:, 0], X[:, 0], params)
+        dep, norm = cp.contextual_dependence(comp, params, H1, H2, X, Aa, None, c0, m.experts[1].clone_obs, objective="nll")
+        assert (dep > 1e-3) if positive else (dep == 0. and norm < 1e-12)
+
+
+def test_train_nll_no_teacher_and_loss_decreases():
+    rng = np.random.default_rng(8)
+    x = rng.integers(N_OBS, size=200); a = rng.integers(A, size=199)
+    m = model("gaussian_obs")
+    history, teacher = cp.train_composer(m, x, a, dj.JepaConfig(window=10, segment_length=100, epochs=8, learning_rate=0.05),
+                                         objective="nll")
+    assert teacher is None
+    assert history[-1]["train_nll_bits"] < history[0]["train_nll_bits"]
+    assert all(np.isfinite(h["train_loss"]) for h in history)
+    np.testing.assert_allclose(history[-1]["train_loss"] / np.log(2), history[-1]["train_nll_bits"])
+
+
+def test_fixed_experts_control():
+    rng = np.random.default_rng(9)
+    x = rng.integers(N_OBS, size=200); a = rng.integers(A, size=199)
+    m = cp.ComposerModel(N_OBS, A, 0, list(CLONES), "gaussian_obs", fixed_experts=True, clone_counts=list(GT),
+                         proto_counts=[2, 2, 1], sigma2=0.5)
+    W0 = [e.W.detach().clone() for e in m.experts]
+    assert "expert1" not in m.parameter_groups() and "expert1" not in m.parameter_counts()
+    cp.train_composer(m, x, a, dj.JepaConfig(window=10, segment_length=100, epochs=3, learning_rate=0.05), objective="nll")
+    for e, w in zip(m.experts, W0):
+        torch.testing.assert_close(e.W, w)                      # experts untouched
+    r = cp.composer_walk(m, x[:30], a[:29])
+    for k, e in enumerate(m.experts):                           # composer only sees observation-only beliefs
+        ref = torch.as_tensor(r["expert_filtered"][k])
+        np.testing.assert_allclose(ref.numpy(), cp.observation_only(e, torch.as_tensor(x[:30])).exp().numpy(), atol=1e-12)
+
+
+def test_evidence_diagnostics():
+    rng = np.random.default_rng(2)
+    walks = [dict(x=rng.integers(N_OBS, size=40), a=rng.integers(A, size=39)) for _ in range(2)]
+    d1 = cp.evidence_diagnostics(model("gaussian_obs", protos=(1, 1, 1)), walks)
+    assert d1["evidence_shift_tv"] < 1e-12 and d1["evidence_only_tv"] < 1e-12 and "llr_range_nats" not in d1
+    dk = cp.evidence_diagnostics(model("gaussian_obs", protos=(2, 2, 1)), walks)
+    assert dk["evidence_shift_tv"] > 1e-4 and dk["llr_range_nats"] > 0 and 0 <= dk["prior_shift_tv"] <= 1

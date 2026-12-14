@@ -84,10 +84,11 @@ def evaluate_case(args):
             model = dyn.build_model(arch, tensors, capacity, n_obs, seed)
         test_f, cal_f = dyn.filtered(model, test_walks), dyn.filtered(model, cal_walks)
         reps = representations(arch, model, tensors, test_f, cal_f)
-        if arm in dyn.COMPOSER_ARMS:
+        if arm in dyn.COMPOSER_ARMS or arch == "product":
             row = json.loads((case_dir / "row.json").read_text())
-            _, kreps, _ = dyn.composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks,
-                                                       *dyn_gt_protocol(run, level, manifest, vocabulary))
+            _, kreps, _ = dyn.composer_representations(
+                case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks, *dyn_gt_protocol(run, level, manifest, vocabulary),
+                cm=dyn.product_composer(model, capacity, n_obs, seed) if arch == "product" else None)
             reps.update({k: (v["T"], v["test_b"], v["cal_b"]) for k, v in kreps.items()})
         if dyn.is_composed(arm):
             row = json.loads((case_dir / "row.json").read_text())

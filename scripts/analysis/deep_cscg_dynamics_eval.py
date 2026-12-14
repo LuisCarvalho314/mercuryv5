@@ -83,12 +83,16 @@ def load_walks(study_root, level, rand_prob, evaluation_seed, n_walks, length, v
 ALIAS = {"jepa_mono": "mono_gt", "jepa_unrestricted": "readout_product", "jepa_compatible": "readout_product",
          "jepa_mono_matched": "mono_matched",
          **{f"jepa_{c}_{v}": "readout_product" for c in ("mix", "bilinear", "concat") for v in ("gt", "pairs")},
-         **{a: "readout_product" for a in ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free")}}
-COMPOSER_ARMS = ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free")
+         **{a: "readout_product" for a in ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free",
+                                           "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed")},
+         "nll_mono_ci": "mono_gt", "jepa_mono_ci": "mono_gt", "nll_mono_pm": "mono_pm", "jepa_mono_pm": "mono_pm"}
+COMPOSER_ARMS = ("jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free",
+                 "nll_ccomp_obs1", "nll_ccomp_obsK", "nll_ccomp_obsK_fixed")
 
 
 def load_composer(case_dir, row, model, capacity, n_obs, seed):
-    cm = cp.ComposerModel(n_obs, 4, seed, capacity["expert_clones"], row["composer_kind"], **row["composer_kwargs"])
+    cm = cp.ComposerModel(n_obs, 4, seed, capacity["expert_clones"], row["composer_kind"],
+                          fixed_experts=row.get("fixed_experts", False), **row["composer_kwargs"])
     with torch.no_grad():
         for k, e in enumerate(cm.experts):
             e.W.copy_(model.experts[k].W)
@@ -96,9 +100,20 @@ def load_composer(case_dir, row, model, capacity, n_obs, seed):
     return cm
 
 
-def composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks, gt, protocol):
+def product_composer(model, capacity, n_obs, seed):
+    """The NLL 'product' Deep-CSCG is exactly the pair-product composer (same evidence, mask and clone order;
+    tested): wrap its trained tensors so it receives the composer diagnostics."""
+    cm = cp.ComposerModel(n_obs, 4, seed, capacity["expert_clones"], "pair_product")
+    with torch.no_grad():
+        for k, e in enumerate(cm.experts):
+            e.W.copy_(model.experts[k].W)
+        cm.composer.W.copy_(model.output.W)
+    return cm
+
+
+def composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks, gt, protocol, cm=None):
     """The composer's own latent space (explicit transition tensor) and collapse / dependence diagnostics."""
-    cm = load_composer(case_dir, row, model, capacity, n_obs, seed)
+    cm = cm or load_composer(case_dir, row, model, capacity, n_obs, seed)
     comp = cm.composer
     T = comp.log_T().exp().detach().numpy()
     tw = [cp.composer_walk(cm, w["x"], w["a"]) for w in test_walks]
@@ -131,9 +146,12 @@ def composer_representations(case_dir, row, model, capacity, n_obs, seed, test_w
         if (pobs >= 0).all():
             extra["prototype_within_class_utilisation"] = cp.within_class_utilisation(pobs, occ)
         extra.update(cp.prototype_statistics(comp))
+        extra.update({f"composer_{k}": v for k, v in cp.evidence_diagnostics(cm, test_walks).items()})
     hard = canonical_hard_map([r["filtered"].argmax(1) for r in tw], [w["pos"] for w in test_walks], comp.K, int(np.sum(capacity["gt_clones"])))
     for name, lesion in (("lesion1", (0,)), ("lesion2", (1,)), ("lesion_both", (0, 1))):
         lw = [cp.composer_walk(cm, w["x"], w["a"], lesion=lesion) for w in test_walks]
+        lcw = [cp.composer_walk(cm, w["x"], w["a"], lesion=lesion) for w in cal_walks]
+        reps[f"composer_{name}"] = dict(T=T, test_b=[r["filtered"] for r in lw], cal_b=[r["filtered"] for r in lcw])
         lb = np.concatenate([r["filtered"] for r in lw])
         extra[f"{name}_composer_tv"] = float(0.5 * np.abs(lb - b).sum(1).mean())
         extra[f"{name}_composer_cell_info_frac"] = runner.fraction(runner.conditional_mi(lb, pos_test, x_test), h_cell)
@@ -213,8 +231,9 @@ def composed_representations(case_dir, row, model, capacity, n_obs, seed, test_w
 
 
 def build_model(arm, tensors, capacity, n_obs, seed):
-    model = dc.DeepCSCG(arm if not arm.startswith("mono") else "monolithic", n_obs, 4, seed,
-                        mono_clones=capacity["gt_clones"] if arm == "mono_gt" else capacity["mono_matched_clones"],
+    mono_clones = (tensors["mono_clones"].tolist() if "mono_clones" in tensors else
+                   capacity["gt_clones"] if arm == "mono_gt" else capacity["mono_matched_clones"])
+    model = dc.DeepCSCG(arm if not arm.startswith("mono") else "monolithic", n_obs, 4, seed, mono_clones=mono_clones,
                         expert_clones=[capacity["expert_clones"]] * 2, concat_multiplicity=capacity["concat_multiplicity"])
     with torch.no_grad():
         for k, e in enumerate(model.experts):
@@ -482,9 +501,10 @@ def evaluate_case(args):
                           joint_cond_nll_bits=float(-np.concatenate(poe).mean() / LN2),
                           expert1_nll_bits=float(-e1.mean() / LN2), expert2_nll_bits=float(-e2.mean() / LN2))
         cmodel = kmodel = None
-        if arm in COMPOSER_ARMS:
-            kmodel, kreps, kextra = composer_representations(case_dir, row, model, capacity, n_obs, seed, test_walks,
-                                                             cal_walks, gt, protocol)
+        if arm in COMPOSER_ARMS or arch == "product":
+            kmodel, kreps, kextra = composer_representations(
+                case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks, gt, protocol,
+                cm=product_composer(model, capacity, n_obs, seed) if arch == "product" else None)
             reps.update(kreps); result.update(kextra)
         if is_composed(arm):
             cmodel, creps, cextra = composed_representations(case_dir, row, model, capacity, n_obs, seed, test_walks, cal_walks)
@@ -566,7 +586,7 @@ def evaluate_case(args):
             acts = np.stack([test_walks[i]["a"][t:t + h] for i, t in idx])
             true_pos = np.array([test_walks[i]["pos"][t + h] for i, t in idx])
             true_x = np.array([test_walks[i]["x"][t + h] for i, t in idx])
-            if kmodel is not None:      # full stack: experts propagate, their predictions feed the composer
+            if kmodel is not None and not kmodel.fixed_experts:      # full stack: experts propagate, their predictions feed the composer
                 bc = np.stack([reps["composer"]["test_b"][i][t] for i, t in idx])
                 b1 = np.stack([test_f[i]["expert_beliefs"][0][t] for i, t in idx])
                 b2 = np.stack([test_f[i]["expert_beliefs"][1][t] for i, t in idx])

@@ -5,6 +5,14 @@ Arms (level-23 capacities; composer clones per class = GT-sized monolith allocat
   jepa_ccomp_obs1    continuous composer, observation-constrained, one prototype per class (deterministic control)
   jepa_ccomp_obsK    continuous composer, observation-constrained, ceil(GT/2) prototypes per class (primary)
   jepa_ccomp_free    continuous composer, unconstrained prototypes (same prototype count), no raw mask
+Observation-NLL counterparts (identical architecture, initialisation, data, windows and optimiser; objective = causal
+next-observation NLL of the composer's raw-observation marginal; no teacher):
+  nll_ccomp_obs1, nll_ccomp_obsK
+  nll_ccomp_obsK_fixed  control: both experts replaced by observation-only beliefs (uniform over C_k(x_t))
+Monolith controls:
+  {nll,jepa}_mono_ci   GT-sized monolith whose transition logits are initialised exactly like the composer's
+                       (initial_logits([seed, 0])): the one-prototype composer is then the same model
+  {nll,jepa}_mono_pm   monolith parameter-matched to the continuous composer (obsK total), standard initialisation
 
 PYTHONPATH=.:src .venv/bin/python scripts/run_deep_cscg_composer_experiment.py --levels 22 --seeds 0 1 2 \
     --steps 2000 --learning-rate 0.03 --rand-prob 0.3 --output results/diagnostics/deep_cscg_composer_l22_smoke
@@ -37,21 +45,79 @@ from mercury_runs.infrastructure.paper_precision import (  # noqa: E402
     exact_cartesian_reference_positions, exact_valid_sensorimotor_transitions, infer_num_actions_from_valid_transitions,
 )
 
-ARMS = ["jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free"]
+COMPOSER = ["jepa_dcomposer", "jepa_ccomp_obs1", "jepa_ccomp_obsK", "jepa_ccomp_free", "nll_ccomp_obs1", "nll_ccomp_obsK",
+            "nll_ccomp_obsK_fixed"]
+MONO = ["nll_mono_ci", "jepa_mono_ci", "nll_mono_pm", "jepa_mono_pm"]
+ARMS = COMPOSER + MONO
 LN2 = np.log(2.)
 SIGMA2 = 0.5   # max squared distance in h-space is 4 (2 per expert simplex): log-evidence spans [-4, 0] nats
+
+
+def objective(name):
+    return "nll" if name.startswith("nll_") else "jepa"
 
 
 def composer_kwargs(name, capacity):
     gt = np.asarray(capacity["gt_clones"])
     half = np.ceil(gt / 2).astype(int)
-    if name == "jepa_dcomposer":
+    base = name.split("_", 1)[1].replace("_fixed", "")
+    if base == "dcomposer":
         return "pair_product", {}
-    if name == "jepa_ccomp_obs1":
+    if base == "ccomp_obs1":
         return "gaussian_obs", dict(clone_counts=gt.tolist(), proto_counts=[1] * len(gt), sigma2=SIGMA2)
-    if name == "jepa_ccomp_obsK":
+    if base == "ccomp_obsK":
         return "gaussian_obs", dict(clone_counts=gt.tolist(), proto_counts=half.tolist(), sigma2=SIGMA2)
     return "gaussian_free", dict(n_protos=int(half.sum()), n_clones=int(gt.sum()), sigma2=SIGMA2)
+
+
+def composer_matched_mono_clones(capacity, n_obs, n_actions=4):
+    """Monolith allocation with at most the continuous composer's (obsK) parameter count: start from the GT
+    allocation and add each clone to the class with most cells per clone (ties: more cells)."""
+    kind, kw = composer_kwargs("jepa_ccomp_obsK", capacity)
+    target = cp.ComposerModel(n_obs, n_actions, 0, capacity["expert_clones"], kind, **kw).parameter_counts()["total"]
+    gt = np.asarray(capacity["gt_clones"], dtype=float); mono = gt.astype(int).copy()
+    while n_actions * int(mono.sum() + 1) ** 2 <= target:
+        ratio = gt / mono
+        mono[np.lexsort((-gt, -ratio))[0]] += 1
+    return [int(c) for c in mono], int(target)
+
+
+def run_mono_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, walks, gt, protocol, positions):
+    x, a = stream[0][:steps], stream[1][:steps - 1]
+    if name.endswith("_ci"):
+        clones, target = [int(c) for c in capacity["gt_clones"]], None
+    else:
+        clones, target = composer_matched_mono_clones(capacity, n_obs)
+    model = dc.DeepCSCG("monolithic", n_obs, 4, seed, mono_clones=clones)
+    if name.endswith("_ci"):
+        with torch.no_grad():
+            model.output.W.copy_(torch.as_tensor(dc.initial_logits([seed, 0], 4, int(sum(clones)))))
+    teacher = None
+    if objective(name) == "nll":
+        config = dc.TrainConfig(window=jepa["window"], segment_length=jepa["segment_length"], epochs=jepa["epochs"],
+                                learning_rate=jepa["learning_rate"])
+        history = dc.train(model, x, a, config)
+    else:
+        config = dj.JepaConfig(**{**jepa, "objective": "mono"})
+        history, teacher = dj.train_jepa(model, x, a, config)
+    started = time.perf_counter()
+    row, tensors, spatial = runner.evaluate(model, walks, gt, protocol, positions)
+    last = history[-1]
+    row.update(level=level, seed=seed, steps=steps, arm=name, architecture="monolithic", objective=objective(name),
+               mono_clones=clones, composer_matched_target=target, parameters=model.parameter_count(),
+               initialisation="composer [seed, 0]" if name.endswith("_ci") else "standard [seed]",
+               train_seconds=last["train_seconds"], eval_seconds=time.perf_counter() - started,
+               adam_steps=last["adam_steps"], learning_rate=config.learning_rate, epochs=config.epochs, window=config.window,
+               **{k: v for k, v in last.items() if (k.startswith("train_") and k != "train_seconds") or k.startswith("grad_")})
+    runner.write_json(case_dir / "history.json", history)
+    np.savez_compressed(case_dir / "tensors.npz", output=tensors["output"], mono_clones=np.asarray(clones))
+    if teacher is not None:
+        np.savez_compressed(case_dir / "teacher.npz", **{f"layer{k}": t for k, t in enumerate(teacher)})
+    np.savez_compressed(case_dir / "spatial.npz", positions=positions, **spatial)
+    runner.write_json(case_dir / "row.json", row)
+    print(f"done {case_dir.relative_to(case_dir.parents[3])} nll={row['nll_bits']:.4f} clones={sum(clones)} "
+          f"params={row['parameters']} train={row['train_seconds']:.0f}s", flush=True)
+    return row
 
 
 def run_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, walks, gt, protocol, positions):
@@ -59,30 +125,39 @@ def run_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, 
         return json.loads((case_dir / "row.json").read_text())
     case_dir.mkdir(parents=True, exist_ok=True)
     try:
+        if name in MONO:
+            return run_mono_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, walks, gt, protocol,
+                                 positions)
         x, a = stream[0][:steps], stream[1][:steps - 1]
         config = dj.JepaConfig(**jepa)
         walk_dicts = [dict(x=w[0], a=w[1]) for w in walks]
         kind, kw = composer_kwargs(name, capacity)
-        model = cp.ComposerModel(n_obs, 4, seed, capacity["expert_clones"], kind, **kw)
-        history, teacher = cp.train_composer(model, x, a, config)
+        fixed = name.endswith("_fixed")
+        model = cp.ComposerModel(n_obs, 4, seed, capacity["expert_clones"], kind, fixed_experts=fixed, **kw)
+        history, teacher = cp.train_composer(model, x, a, config, objective=objective(name))
         comp = model.composer
         rs = [cp.composer_walk(model, w["x"], w["a"]) for w in walk_dicts]
         composer_nll = (float(-np.concatenate([r["log_p"] for r in rs]).mean() / LN2) if rs[0]["log_p"] is not None else None)
-        dep, dep_norm = cp.trained_dependence(model, walk_dicts, {k: torch.as_tensor(v) for k, v in teacher["composer"].items()})
+        if teacher is not None:
+            dep, dep_norm = cp.trained_dependence(model, walk_dicts, {k: torch.as_tensor(v) for k, v in teacher["composer"].items()})
+        else:
+            dep, dep_norm = cp.trained_dependence(model, walk_dicts, objective="nll")
         torch.save(comp.state_dict(), case_dir / "composer.pt")
-        np.savez_compressed(case_dir / "teacher_composer.npz", **teacher["composer"])
+        if teacher is not None:
+            np.savez_compressed(case_dir / "teacher_composer.npz", **teacher["composer"])
         started = time.perf_counter()
         row, tensors, spatial = runner.evaluate(model.experts_model, walks, gt, protocol, positions)
         last = history[-1]
         counts = model.parameter_counts()
-        row.update(level=level, seed=seed, steps=steps, arm=name, architecture="readout_product", objective="jepa_composer",
+        row.update(level=level, seed=seed, steps=steps, arm=name, architecture="readout_product", objective=f"{objective(name)}_composer", fixed_experts=fixed,
                    composer_kind=kind, composer_kwargs=kw, composer_clones=int(comp.K), prototypes=int(comp.P),
                    clones_per_prototype=np.bincount(comp.clone_proto.numpy(), minlength=comp.P).tolist(),
                    parameters=counts["total"], **{f"parameters_{k}": v for k, v in counts.items() if k != "total"},
                    composer_nll_bits=composer_nll, contextual_dependence=dep, contextual_gradient_norm=dep_norm,
                    train_seconds=last["train_seconds"], eval_seconds=time.perf_counter() - started,
                    adam_steps=last["adam_steps"], learning_rate=config.learning_rate, epochs=config.epochs,
-                   teacher_half_life=config.teacher_half_life, teacher_lookahead=config.teacher_lookahead, window=config.window,
+                   teacher_half_life=config.teacher_half_life if teacher is not None else None,
+                   teacher_lookahead=config.teacher_lookahead if teacher is not None else None, window=config.window,
                    **{k: v for k, v in last.items() if (k.startswith("train_") and k != "train_seconds") or k.startswith("grad_")
                       or k.startswith("prototype_")},
                    **{f"final_{k}": last[k] for k in ("transition_row_entropy", "effective_clone_fraction", "teacher_student_tv",
@@ -92,7 +167,8 @@ def run_case(case_dir, level, seed, steps, name, jepa, stream, capacity, n_obs, 
         runner.write_json(case_dir / "history.json", history)
         np.savez_compressed(case_dir / "tensors.npz", **{f"expert{k + 1}": T for k, T in enumerate(tensors["experts"])},
                             pair=tensors["pair"], composer=comp.log_T().exp().detach().numpy())
-        np.savez_compressed(case_dir / "teacher.npz", **{f"layer{k}": t for k, t in enumerate(teacher["experts"])})
+        if teacher is not None:
+            np.savez_compressed(case_dir / "teacher.npz", **{f"layer{k}": t for k, t in enumerate(teacher["experts"])})
         np.savez_compressed(case_dir / "spatial.npz", positions=positions, **spatial)
         runner.write_json(case_dir / "row.json", row)
         print(f"done {case_dir.relative_to(case_dir.parents[3])} poe_nll={row['nll_bits']:.4f} composer_nll={composer_nll} "
@@ -138,8 +214,9 @@ def main():
                     rand_prob=args.rand_prob, eval_rand_prob=eval_rand_prob, source_steps=args.source_steps,
                     walks=args.walks, walk_length=args.walk_length, evaluation_seed=args.evaluation_seed,
                     implementation=implementation, expert_nll_weight=0.,
-                    objective="pure JEPA on the composer latent: KL(EMA-teacher composer smoothing posterior || student causal "
-                              "composer prediction); no observation NLL, no auxiliary losses", sigma2=SIGMA2)
+                    objective="per arm prefix: jepa_ = pure JEPA on the top latent (EMA teacher smoothing posterior vs student "
+                              "causal prediction); nll_ = causal next-observation NLL of the top layer's raw-observation "
+                              "marginal (no teacher). No auxiliary losses.", sigma2=SIGMA2)
     path = output / "experiment.json"
     if path.exists():
         saved = json.loads(path.read_text())
@@ -175,6 +252,12 @@ def main():
         max_steps = max(args.steps)
         source_steps = args.source_steps or max(2000, max_steps)
         for name in args.arms:
+            if name in MONO:
+                clones, target = ([int(c) for c in capacity["gt_clones"]], None) if name.endswith("_ci") else \
+                    composer_matched_mono_clones(capacity, len(vocabulary))
+                print(f"allocation {name}: monolith clones={clones} (total {sum(clones)}, "
+                      f"{4 * sum(clones) ** 2} parameters; composer target {target})", flush=True)
+                continue
             kind, kw = composer_kwargs(name, capacity)
             print(f"allocation {name}: kind={kind} {kw}", flush=True)
         for seed in args.seeds:
@@ -190,7 +273,7 @@ def main():
                     tasks.append((output / f"level={level}" / f"seed={seed}" / f"steps={steps}" / name, level, seed, steps,
                                   name, jepa, (stream_x, stream_a), capacity, len(vocabulary), indexed, gt, protocol,
                                   positions))
-    tasks.sort(key=lambda t: (-t[3], t[4] != "jepa_dcomposer"))
+    tasks.sort(key=lambda t: (-t[3], t[4] != "jepa_dcomposer", t[4] not in COMPOSER))
     if args.workers == 1:
         rows = [run_case(*t) for t in tasks]
     else:

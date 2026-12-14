@@ -400,3 +400,54 @@ Full findings are in `results/diagnostics/deep_cscg_composer_l23_v1/report_N5000
 * **Open-loop variants.** Full-stack open loop is worse than composer-only.
 * **No column dynamics in any arm.**
 * **Untested factor.** The evidence bandwidth (σ² = 0.5, fixed) is the main untested factor limiting credit to the experts.
+
+## 12. Continuous CSCG composer under observation NLL
+
+The architecture is §11's observation-constrained continuous composer, unchanged: capacities, initialisations, prototype allocation, σ² = 0.5, data, windows and optimiser are all the same. Only the objective differs: the composer's causal next-observation NLL replaces the composer-latent JEPA.
+
+$$\mathcal L_{\rm NLL} = -\frac1N\sum_t \log \sum_{k:\,o_c(k)=x_{t+1}} \big(T_c^{a_t\top} b^c_t\big)(k),\qquad
+b^c_t = {\rm Norm}\big[(T_c^{a_{t-1}\top} b^c_{t-1})\odot \ell^c_t\odot M_t\big].$$
+
+* **No leakage.** Here $b^c_t$ is built from expert beliefs that have seen only $x_{\le t}$, and the prediction is formed before any layer sees $x_{t+1}$ (tested).
+* **No teacher.** There is no teacher, no EMA and no stop-gradient. Beliefs are detached only at TBPTT window boundaries, as in every NLL arm.
+
+### 12.1 Mathematical points
+
+1. **Relation to JEPA.**
+   * By §11.1(6), the raw-anchored JEPA loss is the composer's own raw-observation NLL plus a within-class latent KL against the EMA teacher's smoothed posterior.
+   * NLL keeps only the first term.
+   * Under NLL the within-class allocation of the predicted composer belief matters only through its effect on future observation predictions. Under JEPA it is additionally pulled towards a moving target that the experts' evidence itself shapes.
+2. **The one-prototype control is exactly a monolith under both objectives.**
+   * With one prototype per class, the evidence is constant within each class and cancels in Norm. The composer is then the monolith whose logits it carries, and the experts and prototypes receive exactly zero gradient.
+   * To remove the §11 initialisation confound, the monolith control is initialised with the composer's logits (`initial_logits([seed, 0])`).
+   * Losses and transition gradients agree to 1e-12 (NLL) and 1e-10 (JEPA) in the tests, and held-out NLL after full training agrees to about 1e-17 bits at level 22.
+3. **Degenerate solution.**
+   * If the prototypes of a class coincide, or the experts' beliefs carry no within-class information, the composer reduces to the 40-clone monolith.
+   * Under NLL that is not a zero-loss solution; it is simply the monolith optimum. Unlike the unconstrained JEPA arm, NLL has no collapse incentive, but it also has no incentive to use the experts unless their context improves observation prediction beyond what the composer's own recurrence achieves.
+   * When the prototypes coincide, the experts' gradient vanishes too, so that region is a plateau.
+4. **Expert gradient path.** The only path is $\partial \mathcal L/\partial b^c_t \cdot \partial b^c_t/\partial h_t$. Its size is bounded by the within-class evidence contrast, $\max-\min$ of $\|h-\mu_m\|^2/2\sigma^2 \le 2$ nats per expert block at σ² = 0.5. That contrast is reported as the within-class prototype LLR range.
+5. **Observation-only control (6c).**
+   * Replacing both experts by observation-only beliefs makes $h_t$ a function of $x_t$ alone.
+   * The evidence becomes a learned, observation-dependent multiplicative weight on each composer clone: a fixed non-uniform within-class emission.
+   * Because the recurrent prior varies, such weights are not removed by normalisation. The control therefore has slightly more freedom than the monolith, but no access to contextual expert information.
+   * Arm 6 only demonstrates functional use of the experts' context if it beats 6c.
+6. **Arm 4 is the existing NLL `product` arm.**
+   * The Deep-CSCG `product` arm has the same evidence $b_1(i)b_2(j)$, raw mask, clone order and `[seed, 0]` output initialisation as the pair-product composer.
+   * Its NLL is identical (tested), so the existing checkpoints are reused, and the evaluator wraps it as a composer for lesions, full-stack open loop and evidence diagnostics.
+7. **Parameter matching.**
+   * Arm 6 has 3,136 + 3,136 (experts) + 6,400 (composer T) + 212 (prototype logits) = 12,884 parameters.
+   * The composer-matched monolith has 56 clones (12,544 parameters). Clones are added from the GT allocation to the class with most cells per clone, ties going to more cells.
+   * The existing 135-clone monolith remains the match for the pair-based arms.
+
+### 12.2 Results (level 23, N = 5000, seeds 0–2)
+
+Full findings are in `results/diagnostics/deep_cscg_composer_nll_l23_v1/report_N5000/FINDINGS.md`.
+
+* **Exact controls.** The one-prototype composer equals its matched-initialisation monolith exactly under both NLL and JEPA.
+* **Arm 6 under NLL is worse than both monolith controls on every seed:**
+  * held-out NLL 0.257 against 0.175 (monolith-equivalent) and 0.168 (composer-matched monolith);
+  * action TV 0.698 against 0.488 and 0.465.
+* **Observation-only control.** Arm 6 is no better than its own observation-only expert control (NLL 0.254, TV 0.646).
+* **Experts stay near-random under NLL:** expert TV 0.92–0.97, no abstraction identified.
+* **NLL strengthens evidence use but not usefulness.** Evidence moves the composer about 5 times more than under JEPA, and lesions cost 0.09 bits, but the dynamics are unchanged under lesions.
+* **Conclusion.** The failure persists under externally grounded prediction, which points to how responsibility is allocated across layers in the architecture rather than to the objective.
