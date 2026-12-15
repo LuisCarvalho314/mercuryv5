@@ -234,7 +234,7 @@ def render(d):
             for col, (key, ttl) in enumerate((("nll", "Δ observation NLL"), ("lat", "Δ latent KL (own teacher, frozen)"), ("jepa", "Δ JEPA"),
                                               ("teach", "latent change from the teacher update alone"))):
                 ax = fig.add_subplot(gs[row, col])
-                Zs = S[key] - (S[key][c, c] if key != "teach" else 0)
+                Zs = S[key] - S[key][c, c]
                 cs = ax.contourf(a, a, np.clip(Zs, -1, 1).T, levels=LEVELS, norm=NORM, cmap="RdBu_r", extend="both")
                 ax.contour(a, a, Zs.T, levels=LEVELS, colors=INK, linewidths=.3)
                 if key != "teach":
@@ -248,7 +248,7 @@ def render(d):
                     arrow(ax, nx[:2], "#8e5cc4", R, ls="--", lw=1.6, label=f"to next checkpoint ({nx[2]:.0%} in plane)" if col == 0 else None)
                 ax.set_aspect("equal"); ax.set_xlim(a[0], a[-1]); ax.set_ylim(a[0], a[-1])
                 sub = (f"centre {S[key][c, c]:.4f} nats" if key != "teach" else
-                       f"(teacher it {its[k - 1] if k else it} → {it}; same student grid) centre {Zs[c, c]:+.1e}")
+                       f"teacher it {its[k - 1] if k else it} → {it}, relative to the centre (uniform shift {S[key][c, c]:+.2e} removed)")
                 ax.set_title(f"{r.upper()} run — {ttl}\n{sub}", fontsize=8)
                 if row == 1:
                     ax.set_xlabel(t1 + " (logit units)")
