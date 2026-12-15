@@ -228,6 +228,60 @@ def fig_lanczos():
     save(fig, "q7_lanczos_gt")
 
 
+# ------------------------------------------------------------------ animation
+def movie(L, J, C, M):
+    """Per checkpoint: evolving teacher's JEPA landscape (left) vs the fixed canonical-TV landscape (middle), projected
+    students and the teacher's in-plane minimum on both; right: canonical TV of actual student, projected student and
+    teacher minimum over time with a cursor. Fixed plane, axes and colour scales."""
+    import landscape_guidance_report as gr
+    from PIL import Image
+    Z, pl, S, Mg, _ = gr.data()
+    a, b = pl["nll"]["a"], pl["nll"]["b"]; N = pl["nll"]["nll"]; its = [int(i) for i in pl["nll"]["its"]]
+    Lj = gr.levels(np.stack([S[f"{r}:ema@{i}"] + N for r in ("nll", "jepa") for i in its]))
+    ga, gb, F = L["ga"], L["gb"], L["canonical_tv"]; lvF = np.linspace(0.2, 1.0, 17)
+    st = {}
+    for r in json.load(open(GD / "metrics_coarse.json")):
+        if r["label"].startswith("proj"):
+            _, run, it = r["label"].split(":"); st[(run, int(it))] = r["mono_analytical_canonical_action_tv"]
+    tm = {r: dict(zip(*teacher_minima(J, r, obj="jepa"))) for r in ("nll", "jepa")}
+    out = FIG / "frames"; out.mkdir(parents=True, exist_ok=True); fr = []
+    for k, it in enumerate(its):
+        fig, axs = plt.subplots(2, 3, figsize=(20, 11.5), layout="constrained", gridspec_kw=dict(width_ratios=[1, 1.25, 1.1]))
+        for row, r in enumerate(("nll", "jepa")):
+            X = gr.minima_series(Mg, r, "ema", "jepa", its); p = Z[f"equal_joint_proj_{r}"][k, :2]
+            ax = axs[row, 0]; T_ = S[f"{r}:ema@{it}"] + N
+            ax.contourf(a, b, T_.T, levels=Lj, cmap="viridis_r", extend="both"); ax.contour(a, b, T_.T, levels=Lj, colors=INK, linewidths=.2)
+            ax.set_title(f"{r.upper()} run: NLL + latent KL, teacher frozen at {it}", fontsize=8.5)
+            ax2 = axs[row, 1]
+            cs = ax2.contourf(ga, gb, F.T, levels=lvF, cmap="viridis_r", extend="both"); ax2.contour(ga, gb, F.T, levels=lvF, colors=INK, linewidths=.15)
+            ax2.set_title("ground-truth dynamics: canonical projected action TV (fixed)", fontsize=8.5)
+            if row == 0:
+                fig.colorbar(cs, ax=ax2, shrink=.75, label="canonical TV")
+            for ax in (ax, ax2):
+                ax.grid(False); gr.paths(ax, Z, upto=it, labels=False)
+                ax.plot(X[:k + 1, 0], X[:k + 1, 1], "-", color="#f47230", lw=1.3)
+                ax.plot(*X[k, :2], "o", color="#f47230", ms=10, mec="white", mew=1.4, label="teacher's in-plane JEPA minimum")
+                ax.annotate("", xy=X[k, :2], xytext=p, arrowprops=dict(arrowstyle="-|>", color="white", lw=1.4))
+                ax.plot(*M["canonical_tv"][:2], "*", color="#f47230", ms=16, mec="white", label=f"in-plane canonical-TV minimum ({M['canonical_tv'][2]:.3f})")
+                ax.set_aspect("equal")
+            ax2.set_xlim(ga[0], ga[-1]); ax2.set_ylim(gb[0], gb[-1])
+            ax = axs[row, 2]; R = C[r]; xs = [x["iteration"] for x in R]
+            ax.plot(xs, [x["evaluation"]["canonical_tv"] for x in R], "-", color=RUNC[r], lw=1.8, label="actual student")
+            ax.plot(xs, [st[(r, i)] for i in xs], ":", color=RUNC[r], lw=1.6, label="projected student")
+            ax.plot(xs, [tm[r][i]["canonical_tv"] for i in xs], "-", color="#f47230", lw=1.4, label="teacher's in-plane minimum")
+            ax.axhline(M["canonical_tv"][2], color="#f47230", lw=.7, ls="--", label="best in-plane"); ax.axhline(0, color=INK, lw=.7, label="true model (off-plane)")
+            ax.axvline(max(it, .5), color=INK, lw=1); shade(ax); ax.set_ylim(-.02, 1.02)
+            ax.plot(it, tm[r][it]["canonical_tv"], "o", color="#f47230", ms=8, mec="white"); ax.plot(it, st[(r, it)], "o", color=RUNC[r], ms=7, mec="white")
+            ax.set_title(f"{r.upper()} run: canonical TV (lower = closer to the true dynamics)", fontsize=8.5); ax.set_xlabel("iteration")
+        axs[0, 1].legend(fontsize=6.5, loc="lower left"); axs[0, 2].legend(fontsize=6.5, loc="lower left")
+        fig.suptitle(f"iteration {it}: does the evolving teacher's basin point towards the true dynamics? "
+                     "(joint PC1×PC2 plane, fixed axes and colour scales; arrow = projected student → teacher minimum)", fontsize=10.5)
+        q = out / f"it={it:05d}.png"; fig.savefig(q, dpi=70); plt.close(fig); fr.append(q)
+    frames = [Image.open(q).convert("P", palette=Image.Palette.ADAPTIVE, colors=255) for q in fr]; dur = [1000] * len(frames); dur[-1] = 3000
+    frames[0].save(FIG / "teacher_vs_ground_truth.gif", save_all=True, append_images=frames[1:], duration=dur, loop=0, optimize=True)
+    print("wrote teacher_vs_ground_truth.gif")
+
+
 def write_validation(M, J):
     V = json.loads((PR / "validation.json").read_text()); E = json.loads((GD / "metrics_validation.json").read_text())
     L = ["| quantity | value |", "|---|---|"]
@@ -249,7 +303,7 @@ def write_validation(M, J):
 def main():
     L, J, C, Gc = load()
     M = fig_landscapes(L, J); fig_checkpoints(C); fig_teacher_vs_gt(J, M, C, Gc); fig_gradients(C); fig_curvature(C)
-    fig_aggregation(C); fig_lanczos(); write_validation(M, J)
+    fig_aggregation(C); fig_lanczos(); write_validation(M, J); movie(L, J, C, M)
     print(json.dumps({k: [round(float(x), 4) for x in v] for k, v in M.items()}))
 
 
