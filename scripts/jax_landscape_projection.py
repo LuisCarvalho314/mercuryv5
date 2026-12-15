@@ -428,9 +428,99 @@ def stage_lanczos(args):
     (OUT / "lanczos_gt.json").write_text(json.dumps(res, indent=1))
 
 
+# =========================================================================== ground-truth transition NLL
+FLOORS = (0., 1e-12, 1e-9, 1e-6, 1e-3)
+REP_TEACHERS = (("jepa", 100), ("jepa", 250), ("jepa", 500), ("jepa", 1000), ("jepa", 5000), ("nll", 250), ("nll", 5000))
+
+
+def gt_nll_parts(P, T_cell, w):
+    """Occupancy-weighted NLL (nats) of the true transitions under a projected model P [A, n, n + 1] (last column =
+    unmatched mass, never a valid target), for each probability floor; plus the occupancy mass on zero-probability
+    true targets and the NLL over the finite rows only."""
+    tgt = np.einsum("asj,asj->as", P[..., :-1], T_cell) if np.allclose(T_cell.max(-1), 1) else None
+    out = {}
+    zero = (tgt <= 0); out["zero_mass"] = float((w * zero).sum())
+    fin = ~zero
+    out["nll_finite_rows"] = float((w * np.where(fin, -np.log(np.where(fin, tgt, 1.)), 0.)).sum() / max((w * fin).sum(), 1e-300))
+    for f in FLOORS:
+        out[f"nll_floor={f:g}"] = float((w * -np.log(np.maximum(tgt, f))).sum()) if (f > 0 or not zero.any()) else float("inf")
+    out["unmatched_mass"] = float((w * P[..., -1]).sum())
+    return out
+
+
+def gt_nll_all(Pj, W):
+    W = Pj.jnp.asarray(W); res = {}
+    _, ex = Pj.soft_full(W); res["soft"] = gt_nll_parts(np.asarray(ex["P"]), Pj.T_cell, Pj.w)
+    M, Om, A = Pj.hard_objects(np.asarray(W), "canonical")
+    tv, ex = Pj.hard_all(W, Pj.jnp.asarray(M), Pj.jnp.asarray(Om))
+    res["canonical"] = gt_nll_parts(np.asarray(ex["P"]), Pj.T_cell, Pj.w); res["canonical"]["tv"] = float(tv)
+    return res
+
+
+def stage_gtnll(args):
+    from scipy.optimize import minimize
+    t0 = time.perf_counter(); Pj = Proj(); jax, jnp = Pj.jax, Pj.jnp; Q = jg.Qmat()
+    Pz = np.load(ev.EVO / "pca.npz"); mu, P2 = Pz["equal_joint_mu"], Pz["equal_joint_P"][:, :2]
+    W_of = lambda c: (Q @ (mu + P2 @ np.asarray(c))).reshape(4, 40, 40)                       # noqa: E731
+    D = np.load(OUT / "landscape_dense.npz"); ga, gb = D["ga"], D["gb"]; n = len(ga)
+    # ---- validation: true model
+    val = {}
+    for eps in (1e-4, 1e-6, 1e-8, 1e-10, 1e-12):
+        W, _ = true_model_W(eps); val[f"truth eps={eps:g}"] = gt_nll_all(Pj, W)
+    for sd in range(3):
+        W, _ = true_model_W(1e-10, perm_seed=sd); val[f"truth eps=1e-10 relabelled{sd}"] = gt_nll_all(Pj, W)
+    print(json.dumps({k: {m: (v[m]["nll_floor=0"], v[m]["zero_mass"]) for m in v} for k, v in val.items()}), flush=True)
+    # ---- grid: ground-truth NLL (canonical / soft), observation NLL, latent KL at representative teachers
+    keys = None; F = {}
+    Ls = {r: ev.Light(r) for r in ("nll", "jepa")}
+    LQ = {r: jnp.stack([Ls[r].lq(gd.ckpt(r, it)["teacher"]) for rr, it in REP_TEACHERS if rr == r]) for r in ("nll", "jepa")}
+    tnames = {r: [f"{r}@{it}" for rr, it in REP_TEACHERS if rr == r] for r in ("nll", "jepa")}
+    Ws = np.stack([W_of((a, b)) for a in ga for b in gb])
+    for r in ("nll", "jepa"):
+        on, lat = Ls[r].eval_multi(Ws, LQ[r])
+        F["obs_nll"] = on.reshape(n, n)
+        for k, nm in enumerate(tnames[r]):
+            F[f"lat_{nm}"] = lat[:, k].reshape(n, n); F[f"jepa_{nm}"] = (on + lat[:, k]).reshape(n, n)
+    print("training-objective grid", f"{time.perf_counter() - t0:.0f}s", flush=True)
+    for idx, W in enumerate(Ws):
+        e = gt_nll_all(Pj, W)
+        flat = {f"{m}_{k}": v for m in e for k, v in e[m].items()}
+        if keys is None:
+            keys = list(flat); F.update({k: np.full(n * n, np.nan) for k in keys})
+        for k in keys:
+            F[k][idx] = flat[k]
+        if idx % 400 == 0:
+            print("gt grid", idx, f"{time.perf_counter() - t0:.0f}s", flush=True)
+    for k in keys:
+        F[k] = F[k].reshape(n, n)
+    # ---- continuous in-plane minimum of the soft ground-truth NLL (smooth; floor irrelevant: soft targets > 0)
+    def soft_nll(Wj):
+        _, ex = Pj._soft(Wj, frozen=False); P = ex["P"]
+        return (Pj.w * -jnp.log(jnp.einsum("asj,asj->as", P[..., :-1], Pj.T_cell))).sum()
+    vg = jax.jit(jax.value_and_grad(soft_nll)); QP = Q @ P2
+    def fg(c):
+        v, g = vg(jnp.asarray(W_of(c))); return float(v), QP.T @ np.asarray(g).ravel()
+    mins = []
+    for k in ("soft_nll_floor=0", "canonical_nll_floor=1e-12", "obs_nll"):
+        i, j = np.unravel_index(np.nanargmin(F[k]), F[k].shape)
+        r_ = minimize(fg, [ga[i], gb[j]], jac=True, method="L-BFGS-B", options=dict(maxiter=500))
+        mins.append(dict(start_from=k, start=[float(ga[i]), float(gb[j])], x=r_.x.tolist(), f=float(r_.fun), nit=int(r_.nit),
+                         grad_norm=float(np.linalg.norm(r_.jac))))
+    # ---- actual and projected checkpoints
+    ck = {}
+    for r in ("nll", "jepa"):
+        for it in ev.its_of(r):
+            W = gd.ckpt(r, it)["W"]; z = Q.T @ W.ravel(); c = P2.T @ (z - mu)
+            ck[f"actual:{r}:{it}"] = gt_nll_all(Pj, W); ck[f"proj:{r}:{it}"] = gt_nll_all(Pj, W_of(c))
+            ck[f"proj:{r}:{it}"]["coords"] = c.tolist()
+    np.savez(OUT / "gtnll_dense.npz", ga=ga, gb=gb, **F)
+    (OUT / "gtnll.json").write_text(json.dumps(dict(validation=val, soft_minima=mins, checkpoints=ck, teachers=tnames), indent=1))
+    print(json.dumps(mins, indent=1)); print(f"{time.perf_counter() - t0:.0f}s")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--stage", required=True, choices=("validate", "points", "landscape", "checkpoints", "lanczos"))
+    p.add_argument("--stage", required=True, choices=("validate", "points", "landscape", "checkpoints", "lanczos", "gtnll"))
     p.add_argument("--run", choices=("nll", "jepa"))
     p.add_argument("--name", default="dense")
     p.add_argument("--n", type=int, default=61)
@@ -439,7 +529,7 @@ def main():
     p.add_argument("--m", type=int, default=120)
     a = p.parse_args(); OUT.mkdir(parents=True, exist_ok=True)
     dict(validate=stage_validate, points=stage_points, landscape=stage_landscape, checkpoints=stage_checkpoints,
-         lanczos=stage_lanczos)[a.stage](a)
+         lanczos=stage_lanczos, gtnll=stage_gtnll)[a.stage](a)
 
 
 if __name__ == "__main__":

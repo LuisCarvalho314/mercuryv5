@@ -229,3 +229,50 @@ ground truth peaks during the divergence (0.38) and then decays, and its curvatu
 with the ground-truth curvature in the JEPA run only after ~500, when the student already sits near the in-plane
 optimum. The JEPA run nevertheless ends at the best canonical TV sampled on the plane (0.21) and the NLL run does not,
 so the benefit is in where the run ends up, not in a teacher landscape that leads it there.
+
+## 8. Ground-truth transition NLL landscape (what the NLL would be if physical transitions were observable)
+
+`jax_landscape_projection.py --stage gtnll`; figures `figures/projection/r1-r4`, minima/geometry `r_minima_geometry.json`.
+GT NLL = occupancy-weighted -log P_hat(true next cell | cell, action) under the canonical or soft projection of the
+learned model (alignment recomputed at every one of the 61 x 61 points; unmatched mass is never a valid target, so it
+counts as loss; rows with no aligned clone are all-unmatched). The comparison surfaces (observation NLL on the training
+sequence, latent KL and JEPA loss for teachers JEPA@100/250/500/1000/5000 and NLL@250/5000) are on the same grid.
+
+**Validation.** True model: canonical GT NLL = 39 eps nats (3.9e-11 at eps = 1e-12), identical under relabelling -> 0;
+soft GT NLL 0.0312 nats (the same filtering-ambiguity floor as soft TV).
+
+**Zero probabilities.** Every grid point and every learned checkpoint assigns probability exactly 0 to some true
+transitions under the canonical projection (occupancy mass 0.12-0.61 on the grid; 0.145 at the JEPA endpoint, 0.257 at
+the NLL endpoint): hard alignment leaves cells with no aligned clone (coverage < 1), and their incoming transitions go
+to unmatched. The floor-free canonical GT NLL is therefore infinite everywhere; with a floor it is dominated by
+zero-mass x (-log floor) - min 4.16 / 3.18 / 2.20 / 1.22 nats for floors 1e-12 / 1e-9 / 1e-6 / 1e-3, always at
+(33, -32) - so the location is floor-robust but the values mostly measure missing-state mass. The soft projection
+never assigns zero probability (soft maps are dense), so soft GT NLL is finite and floor-free.
+
+**Minima on the plane (grid; local quadratic curvature in brackets).**
+
+| surface | minimum | location | note |
+|---|---|---|---|
+| observation NLL | 0.049 nats/step | (67, -48) | on the JEPA path at ~2500; very flat (4e-6, 2e-5) |
+| canonical GT NLL (any floor) | 4.16 @1e-12 | (33, -32) | on the JEPA path at ~1250; sharpest (1e-4, 5e-4) |
+| soft GT NLL | 0.612 | (260, -75), box edge; continuous 0.611 at (288-303, -75) | flat trough beyond the JEPA end |
+| canonical TV | 0.213 | (120, -21) | beyond the JEPA end |
+| latent / JEPA, JEPA teacher @250 | 0.038 / 0.607 | (-80, -16) / (-53, -5) | behind both students |
+| latent / JEPA, JEPA teacher @1000 | 0.281 / 0.383 | (-7, -16) / (7, -16) | behind the JEPA student |
+| latent / JEPA, JEPA teacher @5000 | 0.162 / 0.211 | (60, -59) / (60, -53) | next to the observation-NLL minimum |
+| latent / JEPA, NLL teacher @5000 | 0.424 / 0.507 | (7, 53) / (7, 53) | on the NLL path |
+
+All ground-truth surfaces share one basin, south-east of the fork, which the JEPA path enters and the NLL path never
+does. Inside it the different ground-truth objectives disagree along the JEPA direction (canonical NLL at ~1250 on the
+path, observation NLL at ~2500, canonical TV and soft NLL beyond the endpoint). The observation-NLL surface is almost
+flat along the JEPA valley (curvature 4e-6 along its major axis) and has no barrier towards the NLL endpoint, while the
+ground-truth surfaces rise steeply north of the fork (canonical GT NLL from ~4-5 to ~9-12 nats; soft from 0.6 to ~1.0)
+- the NLL endpoint sits on a ground-truth plateau that the observation likelihood does not distinguish (observation NLL
+0.065 vs 0.049 at the JEPA end). The final JEPA teacher's JEPA minimum lies within ~10 PC units of the observation-NLL
+minimum and ~35 of the canonical GT-NLL minimum; early and mid teachers' minima lie behind the students.
+
+**Actual vs projected checkpoints (r3).** Canonical GT NLL at 1e-12 (zero mass): JEPA 12.6 (0.42) at 250, 7.5 (0.27) at
+1000, 4.4 (0.15) at 5000; NLL 11.4 (0.39) at 1000, 7.5 (0.26) at 5000. Soft GT NLL JEPA 2.30 -> 1.10 -> 0.67, NLL
+-> 1.32 -> 0.95. Observation NLL barely separates the runs (0.05 vs 0.065 nats/step at 5000) while the ground-truth NLL
+separates them by 0.3 (soft) to 3 (canonical) nats; projections understate canonical GT NLL in 150-1000 and the
+actual JEPA student keeps improving after its projection plateaus.

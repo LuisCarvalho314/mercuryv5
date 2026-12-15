@@ -307,5 +307,123 @@ def main():
     print(json.dumps({k: [round(float(x), 4) for x in v] for k, v in M.items()}))
 
 
+
+# ================================================================== ground-truth transition NLL (stage gtnll)
+def gtnll_load():
+    F = dict(np.load(PR / "gtnll_dense.npz")); J = json.loads((PR / "gtnll.json").read_text()); return F, J
+
+
+def canonical_key(F):
+    """Floor-free canonical NLL if no grid point puts zero probability on a true target, else the 1e-12 floor."""
+    return "canonical_nll_floor=0" if np.isfinite(F["canonical_nll_floor=0"]).all() else "canonical_nll_floor=1e-12"
+
+
+def surfaces(F):
+    ck = canonical_key(F)
+    S = [("obs_nll", "observation NLL (training sequence, nats/step)"),
+         (ck, "canonical ground-truth transition NLL (nats)"), ("soft_nll_floor=0", "soft ground-truth transition NLL (nats)"),
+         ("canonical_tv", "canonical projected transition TV")]
+    for t in ("jepa@250", "jepa@1000", "jepa@5000", "nll@5000"):
+        S.append((f"lat_{t}", f"latent KL, {t.replace('@', ' teacher @')}"))
+    for t in ("jepa@250", "jepa@1000", "jepa@5000", "nll@5000"):
+        S.append((f"jepa_{t}", f"JEPA = obs NLL + latent, {t.replace('@', ' teacher @')}"))
+    return S
+
+
+def local_geometry(ga, gb, Z, i, j, h=3):
+    """Quadratic fit in a (2h+1)^2 window around (i, j): curvature eigenvalues and orientation of the major axis."""
+    I = range(max(i - h, 0), min(i + h + 1, len(ga))); Jr = range(max(j - h, 0), min(j + h + 1, len(gb)))
+    X = np.array([[ga[p] - ga[i], gb[q] - gb[j]] for p in I for q in Jr]); y = np.array([Z[p, q] for p in I for q in Jr])
+    A = np.c_[np.ones(len(X)), X, X[:, 0] ** 2 / 2, X[:, 0] * X[:, 1], X[:, 1] ** 2 / 2]
+    c = np.linalg.lstsq(A, y, rcond=None)[0]; H = np.array([[c[3], c[4]], [c[4], c[5]]]); lam, V = np.linalg.eigh(H)
+    return lam, float(np.degrees(np.arctan2(V[1, 0], V[0, 0])) % 180)
+
+
+def fig_gtnll_contours(F):
+    Z = dict(np.load(EVO / "pca.npz")); ga, gb = F["ga"], F["gb"]; S = surfaces(F); geo = {}
+    mins = {}
+    for k, _ in S:
+        i, j = np.unravel_index(np.nanargmin(F[k]), F[k].shape); mins[k] = (i, j)
+    ref = [(S[0][0], "o", "#ffffff", "obs-NLL min"), (S[1][0], "*", "#f47230", "canonical GT-NLL min"),
+           (S[2][0], "P", "#d63384", "soft GT-NLL min"), ("canonical_tv", "X", "#ffd400", "canonical-TV min")]
+    fig, axs = plt.subplots(3, 4, figsize=(21, 15), layout="constrained")
+    for ax, (k, lab) in zip(axs.ravel(), S):
+        Fk = F[k]; lv = np.unique(np.nanmin(Fk) + (np.nanpercentile(Fk, 97) - np.nanmin(Fk)) * np.linspace(0, 1, 20) ** 2)
+        cs = ax.contourf(ga, gb, Fk.T, levels=lv, cmap="viridis_r", extend="max"); ax.contour(ga, gb, Fk.T, levels=lv, colors=INK, linewidths=.15)
+        mr.overlay(ax, Z)
+        for rk, mk, col, rl in ref:
+            i, j = mins[rk]; ax.plot(ga[i], gb[j], mk, color=col, ms=12 if mk == "*" else 9, mec=INK, mew=.8, label=rl)
+        i, j = mins[k]; lam, ang = local_geometry(ga, gb, Fk, i, j); geo[k] = dict(a=float(ga[i]), b=float(gb[j]), f=float(Fk[i, j]),
+                                                                                  edge=bool(i in (0, len(ga) - 1) or j in (0, len(gb) - 1)),
+                                                                                  curv=lam.tolist(), major_axis_deg=ang)
+        ax.set_title(f"{lab}\nmin {Fk[i, j]:.3g} at ({ga[i]:.0f}, {gb[j]:.0f}){' — on the box edge' if geo[k]['edge'] else ''}", fontsize=8)
+        fig.colorbar(cs, ax=ax, shrink=.75); ax.set_aspect("equal"); ax.grid(False); ax.set_xlim(ga[0], ga[-1]); ax.set_ylim(gb[0], gb[-1])
+    axs[0, 0].legend(fontsize=6, loc="lower left")
+    fig.suptitle("Observation NLL and JEPA landscapes vs the NLL we would obtain if physical transitions were observable "
+                 "(joint PC1-PC2, 61 x 61; lines = projected students, squares = evolving-teacher JEPA minima)", fontsize=10.5)
+    save(fig, "r1_gt_nll_contours")
+    (FIG / "r_minima_geometry.json").write_text(json.dumps(geo, indent=1))
+    return geo
+
+
+def fig_gtnll_3d(F):
+    from scipy.interpolate import RegularGridInterpolator
+    Z = dict(np.load(EVO / "pca.npz")); ga, gb = F["ga"], F["gb"]; S = surfaces(F); S = [S[i] for i in (0, 1, 2, 3, 5, 9, 6, 10)]
+    A, B = np.meshgrid(ga, gb, indexing="ij")
+    fig = plt.figure(figsize=(22, 11), layout="constrained")
+    for n_, (k, lab) in enumerate(S):
+        ax = fig.add_subplot(2, 4, n_ + 1, projection="3d"); Fk = F[k]; top = np.nanpercentile(Fk, 97); Fc = np.minimum(Fk, top)
+        ax.plot_surface(A, B, Fc, cmap="viridis_r", linewidth=0, antialiased=True, alpha=.85, rstride=1, cstride=1)
+        f = RegularGridInterpolator((ga, gb), Fc, bounds_error=False, fill_value=np.nan)
+        for r in ("nll", "jepa"):
+            xy = Z[f"equal_joint_proj_{r}"][:, :2]; ax.plot(xy[:, 0], xy[:, 1], f(xy) + .01 * (top - np.nanmin(Fk)), "-o", color=RUNC[r], ms=2, lw=2)
+        i, j = np.unravel_index(np.nanargmin(Fk), Fk.shape); ax.scatter([ga[i]], [gb[j]], [Fk[i, j]], marker="*", s=160, color="#f47230", edgecolor=INK)
+        ax.set_title(lab, fontsize=8); ax.view_init(elev=38, azim=-125); ax.set_xlabel("PC1"); ax.set_ylabel("PC2")
+    fig.suptitle("3-D surfaces (clipped at the 97th percentile; ★ = in-plane minimum; lines = projected students lifted onto each surface)", fontsize=10.5)
+    save(fig, "r2_gt_nll_surfaces_3d")
+
+
+def fig_gtnll_checkpoints(F, J):
+    CK = J["checkpoints"]; fig, axs = plt.subplots(1, 4, figsize=(21, 4.8), layout="constrained")
+    Gc = {r: json.loads((GD / f"checkpoints_{r}.json").read_text()) for r in ("nll", "jepa")}
+    for r in ("nll", "jepa"):
+        its = sorted(int(k.split(":")[2]) for k in CK if k.startswith(f"actual:{r}:"))
+        for ax, m, key in ((axs[0], "canonical", "nll_floor=1e-12"), (axs[1], "soft", "nll_floor=0")):
+            ax.plot(its, [CK[f"actual:{r}:{i}"][m][key] for i in its], "-o", ms=2.5, color=RUNC[r], label=f"{r.upper()} actual")
+            ax.plot(its, [CK[f"proj:{r}:{i}"][m][key] for i in its], ":", color=RUNC[r], lw=1.5, label=f"{r.upper()} projected")
+        axs[2].plot(its, [CK[f"actual:{r}:{i}"]["canonical"]["zero_mass"] for i in its], "-o", ms=2.5, color=RUNC[r], label=f"{r.upper()} actual")
+        axs[2].plot(its, [CK[f"proj:{r}:{i}"]["canonical"]["zero_mass"] for i in its], ":", color=RUNC[r])
+        axs[3].plot(its, [x["values"]["nll"] for x in Gc[r]], "-o", ms=2.5, color=RUNC[r], label=f"{r.upper()} observation NLL (actual)")
+    axs[0].set_title("canonical ground-truth NLL (floor 1e-12), nats"); axs[1].set_title("soft ground-truth NLL, nats")
+    axs[1].axhline(0.0312, color=INK2, ls="--", lw=.8, label="true model (filtering floor)")
+    axs[2].set_title("canonical: occupancy mass with zero probability on the true target"); axs[3].set_title("observation NLL (training sequence), nats/step")
+    for ax in axs:
+        shade(ax); ax.set_xlabel("iteration"); ax.legend(fontsize=6)
+    axs[0].set_yscale("log"); axs[1].set_yscale("log")
+    save(fig, "r3_gt_nll_checkpoints")
+
+
+def fig_gtnll_floor(F, J):
+    ga, gb = F["ga"], F["gb"]; fl = ["canonical_nll_finite_rows"] + [k for k in F if k.startswith("canonical_nll_floor=") and k != "canonical_nll_floor=0"]
+    fig, axs = plt.subplots(1, len(fl) + 1, figsize=(5 * (len(fl) + 1), 4.6), layout="constrained")
+    Z = dict(np.load(EVO / "pca.npz"))
+    cs = axs[0].contourf(ga, gb, F["canonical_zero_mass"].T, levels=12, cmap="magma_r"); fig.colorbar(cs, ax=axs[0], shrink=.8)
+    axs[0].set_title("canonical: occupancy mass with P(true target) = 0", fontsize=8); mr.overlay(axs[0], Z, mins=False)
+    for ax, k in zip(axs[1:], fl):
+        Fk = F[k]; lv = np.unique(np.nanmin(Fk) + (np.nanpercentile(Fk, 97) - np.nanmin(Fk)) * np.linspace(0, 1, 20) ** 2)
+        c2 = ax.contourf(ga, gb, Fk.T, levels=lv, cmap="viridis_r", extend="max"); fig.colorbar(c2, ax=ax, shrink=.8); mr.overlay(ax, Z, mins=False)
+        i, j = np.unravel_index(np.nanargmin(Fk), Fk.shape); ax.plot(ga[i], gb[j], "*", color="#f47230", ms=13, mec=INK)
+        ax.set_title(f"canonical GT NLL, {'finite rows only (conditional, no floor)' if 'finite' in k else k.split('_')[-1]}\nmin {Fk[i, j]:.3g} at ({ga[i]:.0f}, {gb[j]:.0f})", fontsize=8)
+    for ax in axs:
+        ax.set_aspect("equal"); ax.grid(False)
+    fig.suptitle("Sensitivity of the canonical ground-truth NLL to the probability floor", fontsize=10)
+    save(fig, "r4_gt_nll_floor_sensitivity")
+
+
+def gtnll_main():
+    F, J = gtnll_load(); geo = fig_gtnll_contours(F); fig_gtnll_3d(F); fig_gtnll_checkpoints(F, J); fig_gtnll_floor(F, J)
+    print(json.dumps(geo, indent=0)); print(json.dumps(J["soft_minima"]))
+
+
 if __name__ == "__main__":
-    main()
+    gtnll_main() if "--gtnll" in sys.argv else main()
