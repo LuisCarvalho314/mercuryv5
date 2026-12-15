@@ -38,7 +38,9 @@ import jax_deep_cscg as jd  # noqa: E402
 LN2 = np.log(2)
 
 
-def eval_iterations(n):
+def eval_iterations(n, schedule="mechanism"):
+    if schedule == "switch":                       # dense immediately after an objective switch
+        return sorted({0, 1, 5, 10, 25, 50, 100, 200, 250, 500} | set(range(750, n + 1, 250)))
     return sorted({0, 10, 25, 50, 75, 100, 150, 200, 250, 500} | set(range(750, n + 1, 250)))
 
 
@@ -191,6 +193,11 @@ def build(P, W_):
             pu, co = purity(lp, wpos)
             d[f"heldout_{name}_clone_purity"] = pu; d[f"heldout_{name}_cell_concentration"] = co
         d["heldout_student_nll_bits"] = -wlpx.mean() / LN2
+        # per-clone occupancy (vectors): soft posterior mass and argmax frequency on the training sequence
+        for name, lp in (("teacher_smoothed", log_q), ("teacher_filtered", alphas), ("student_filtered", fs)):
+            d[f"occ_{name}"] = jnp.exp(lp).mean(0)
+            d[f"occ_hard_{name}"] = jnp.zeros(lp.shape[1]).at[jnp.argmax(lp, axis=1)].add(1.) / lp.shape[0]
+        d["_log_q"] = log_q
         return d
 
     def ema(teacher, W):
@@ -207,6 +214,11 @@ def main():
     p.add_argument("--iterations", type=int, default=5000)
     p.add_argument("--diag-every", type=int, default=10)
     p.add_argument("--no-diagnostics", action="store_true", help="training only (trajectory-identity check)")
+    p.add_argument("--init", help="checkpoint npz (W, teacher, adam_mu, adam_nu, adam_count) to start from")
+    p.add_argument("--reset-adam", action="store_true", help="fresh Adam state instead of the checkpoint's")
+    p.add_argument("--teacher-init", choices=["saved", "student"], default="saved",
+                   help="teacher at the start: the checkpoint's (EMA) teacher, or softmax of the checkpoint's student W")
+    p.add_argument("--schedule", choices=["mechanism", "switch"], default="mechanism")
     args = p.parse_args()
     jax = jd.setup()
     import jax.numpy as jnp
@@ -216,10 +228,24 @@ def main():
     cheap, full, ema = build(P, Wk)
     state = opt.init(params)
     teacher = jax.nn.softmax(params["W"], -1)                  # JEPA: the training teacher; NLL: diagnostic teacher
+    if args.init:
+        C = np.load(args.init)
+        params = {"W": jnp.asarray(C["W"])}
+        if not args.reset_adam:
+            st = state[0]._replace(count=jnp.asarray(C["adam_count"], dtype=state[0].count.dtype),
+                                   mu={"W": jnp.asarray(C["adam_mu"])}, nu={"W": jnp.asarray(C["adam_nu"])})
+            state = (st,) + tuple(state[1:])
+        else:
+            state = opt.init(params)
+        teacher = jnp.asarray(C["teacher"]) if args.teacher_init == "saved" else jax.nn.softmax(params["W"], -1)
+        (out / "config.json").write_text(json.dumps(dict(problem=args.problem, kind=str(P["kind"]), init=args.init,
+                                                         reset_adam=args.reset_adam, teacher_init=args.teacher_init,
+                                                         iterations=args.iterations, schedule=args.schedule)))
     step = jax.jit(update)
     cheap_j = jax.jit(cheap); ema_j = jax.jit(ema)
     full_j = jax.jit(lambda W, T, s: full(W, T, s, opt))
-    evals = set(eval_iterations(args.iterations))
+    evals = set(eval_iterations(args.iterations, args.schedule))
+    prev_q = None
 
     def save(it):
         mu, nu = state[0].mu["W"], state[0].nu["W"]
@@ -232,7 +258,12 @@ def main():
         if not args.no_diagnostics:
             t = time.perf_counter()
             if it % args.diag_every == 0 or it in evals:
-                d = {k: float(v) for k, v in full_j(params["W"], teacher, state).items()}
+                raw = full_j(params["W"], teacher, state)
+                lq = np.asarray(raw.pop("_log_q"))
+                d = {k: (np.asarray(v).tolist() if np.ndim(v) else float(v)) for k, v in raw.items()}
+                if prev_q is not None:                     # drift of the smoothed targets since the last diagnostic
+                    d["target_drift_tv"] = float(0.5 * np.abs(np.exp(lq) - np.exp(prev_q)).sum(1).mean())
+                prev_q = lq
                 d["iteration"] = it
                 dlog.write(json.dumps(d) + "\n"); dlog.flush()
             if not jepa:
