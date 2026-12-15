@@ -259,11 +259,19 @@ def report(tags, A):
                        [[k, f3(v.get("eigenvalue")), f3(v["slope_nll"]), f3(v["slope_lat"]), f3(v["curv_nll"]), f3(v["curv_lat"]), f3(v["curv_jepa"]),
                          f3(v["taylor_valid_radius_nll"]), f3(v["taylor_valid_radius_lat"]), f3(v["taylor_valid_radius_jepa"]), f3(v["row_tv_max_at_1"])]
                         for k, v in J.items()])
-    (LAND / "hessian_report_data.md").write_text("\n".join(L))
+    (LAND / "hessian_report_data.md" if FIG == LAND / "figures" else FIG / "hessian_report_data.md").write_text("\n".join(L))
     return L
 
 
 def main():
+    global FIG, TAGS
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iteration", type=int, default=5000)
+    it = ap.parse_args().iteration
+    if it != 5000:
+        FIG = LAND / "figures" / f"it={it}"
+        TAGS = {f"nll_seed=0_it={it}": f"NLL run, iteration {it}", f"jepa_seed=0_it={it}": f"JEPA run, iteration {it}"}
     tags = avail()
     A = {t: json.loads((HL / t / "analysis.json").read_text()) for t in tags}
     if tags:
