@@ -114,7 +114,7 @@ def fig_slices(tag):
         return
     S = np.load(f); J = json.loads((HL / tag / "slices.json").read_text())["directions"]; al = S["alphas"]
     names = list(J)
-    fig, ax = plt.subplots(len(names), 4, figsize=(17, 2.6 * len(names)), squeeze=False)
+    fig, ax = plt.subplots(len(names), 4, figsize=(19, 3.4 * len(names)), squeeze=False, layout="constrained")
     for i, nm in enumerate(names):
         for j, (k, ex) in enumerate((("nll", S[f"{nm}/train_nll"]), ("lat", S[f"{nm}/latent"][:, 0]),
                                      ("jepa", S[f"{nm}/train_nll"] + S[f"{nm}/latent"][:, 0]))):
@@ -132,7 +132,7 @@ def fig_slices(tag):
         a = ax[i, 3]
         a.plot(al, S[f"{nm}/effective_clones"], color=INK, lw=1.6, label="effective clones")
         a.plot(al, S[f"{nm}/active_clones"], color=INK2, lw=1, ls="--", label="active clones")
-        a2 = a.inset_axes([0.62, 0.55, 0.36, 0.42]); a2.plot(al, S[f"{nm}/row_tv_max"], color=INK2, lw=1); a2.set_xscale("symlog", linthresh=1e-2)
+        a2 = a.inset_axes([0.62, 0.42, 0.36, 0.38]); a2.plot(al, S[f"{nm}/row_tv_max"], color=INK2, lw=1); a2.set_xscale("symlog", linthresh=1e-2)
         a2.set_title("max row TV", fontsize=6); a2.tick_params(labelsize=5)
         a.set_xscale("symlog", linthresh=1e-2); a.grid(True); a.set_title(f"{nm}: clone utilisation", fontsize=7)
         if i == 0:
