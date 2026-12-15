@@ -421,8 +421,52 @@ def fig_gtnll_floor(F, J):
 
 
 def gtnll_main():
-    F, J = gtnll_load(); geo = fig_gtnll_contours(F); fig_gtnll_3d(F); fig_gtnll_checkpoints(F, J); fig_gtnll_floor(F, J)
+    F, J = gtnll_load(); geo = fig_gtnll_contours(F); fig_gtnll_3d(F); fig_gtnll_checkpoints(F, J); fig_gtnll_floor(F, J); gtnll_movie(F)
     print(json.dumps(geo, indent=0)); print(json.dumps(J["soft_minima"]))
+
+
+def gtnll_movie(F):
+    """Per checkpoint: evolving teacher's JEPA landscape (41 x 41 guidance plane, all 28 teachers) beside the fixed
+    observation-NLL, soft and canonical ground-truth NLL surfaces (61 x 61); projected students, the teacher's in-plane
+    JEPA minimum (with trail) and the fixed minima of each surface on every panel. Fixed axes and colour scales."""
+    import landscape_guidance_report as gr
+    from PIL import Image
+    Z, pl, S, Mg, _ = gr.data()
+    a, b = pl["nll"]["a"], pl["nll"]["b"]; N = pl["nll"]["nll"]; its = [int(i) for i in pl["nll"]["its"]]
+    Lj = gr.levels(np.stack([S[f"{r}:ema@{i}"] + N for r in ("nll", "jepa") for i in its]))
+    ga, gb = F["ga"], F["gb"]; ck = "canonical_nll_floor=1e-12"
+    stat = [("obs_nll", "observation NLL (what is trained on)"), ("soft_nll_floor=0", "soft ground-truth transition NLL"),
+            (ck, "canonical ground-truth transition NLL (floor 1e-12)")]
+    lv = {k: np.unique(np.nanmin(F[k]) + (np.nanpercentile(F[k], 97) - np.nanmin(F[k])) * np.linspace(0, 1, 20) ** 2) for k, _ in stat}
+    mins = {k: np.unravel_index(np.nanargmin(F[k]), F[k].shape) for k, _ in stat}
+    marks = [("obs_nll", "o", "#ffffff", "observation-NLL min"), ("soft_nll_floor=0", "P", "#d63384", "soft GT-NLL min"),
+             (ck, "*", "#f47230", "canonical GT-NLL min")]
+    out = FIG / "frames_gtnll"; out.mkdir(parents=True, exist_ok=True); fr = []
+    for k, it in enumerate(its):
+        fig, axs = plt.subplots(2, 4, figsize=(22, 10.5), layout="constrained")
+        for row, r in enumerate(("nll", "jepa")):
+            X = gr.minima_series(Mg, r, "ema", "jepa", its); p = Z[f"equal_joint_proj_{r}"][k, :2]
+            ax = axs[row, 0]; T_ = S[f"{r}:ema@{it}"] + N
+            ax.contourf(a, b, T_.T, levels=Lj, cmap="viridis_r", extend="both"); ax.contour(a, b, T_.T, levels=Lj, colors=INK, linewidths=.2)
+            ax.set_title(f"{r.upper()} run: JEPA loss, teacher frozen at {it}", fontsize=8.5)
+            for ax_, (key, lab) in zip(axs[row, 1:], stat):
+                ax_.contourf(ga, gb, F[key].T, levels=lv[key], cmap="viridis_r", extend="max"); ax_.contour(ga, gb, F[key].T, levels=lv[key], colors=INK, linewidths=.15)
+                ax_.set_title(f"{lab} (fixed)", fontsize=8.5)
+            for ax_ in axs[row]:
+                ax_.grid(False); gr.paths(ax_, Z, upto=it, labels=False)
+                for key, mk, col, lab in marks:
+                    i, j = mins[key]; ax_.plot(ga[i], gb[j], mk, color=col, ms=12 if mk == "*" else 9, mec=INK, mew=.8, label=lab)
+                ax_.plot(X[:k + 1, 0], X[:k + 1, 1], "-", color="#f47230", lw=1.3)
+                ax_.plot(*X[k, :2], "o", color="#f47230", ms=10, mec="white", mew=1.4, label="teacher's in-plane JEPA minimum")
+                ax_.annotate("", xy=X[k, :2], xytext=p, arrowprops=dict(arrowstyle="-|>", color="white", lw=1.4))
+                ax_.set_xlim(ga[0], ga[-1]); ax_.set_ylim(gb[0], gb[-1]); ax_.set_aspect("equal")
+        axs[0, 1].legend(fontsize=6, loc="lower left")
+        fig.suptitle(f"iteration {it}: the training objective (left) vs the NLL we would get if physical transitions were observable "
+                     "(joint PC1×PC2, fixed axes and colour scales; arrow = projected student → teacher minimum)", fontsize=10.5)
+        q = out / f"it={it:05d}.png"; fig.savefig(q, dpi=68); plt.close(fig); fr.append(q)
+    frames = [Image.open(q).convert("P", palette=Image.Palette.ADAPTIVE, colors=255) for q in fr]; dur = [1000] * len(frames); dur[-1] = 3000
+    frames[0].save(FIG / "jepa_vs_ground_truth_nll.gif", save_all=True, append_images=frames[1:], duration=dur, loop=0, optimize=True)
+    print("wrote jepa_vs_ground_truth_nll.gif")
 
 
 if __name__ == "__main__":
