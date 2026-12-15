@@ -15,8 +15,10 @@
 - **Results.** Results live in `results/diagnostics/jepa_objective_switching_l23/`: `report.md` (all tables) and
   `fig1`–`fig8`. Code: `scripts/run_objective_switching.py`, `scripts/jax_jepa_mechanism.py` (resume, Adam reset,
   teacher initialisation) and `scripts/analysis/objective_switching_report.py`.
-- **Pending.** The smoothed and Viterbi readouts at the sparse checkpoints (0, 100, 500, 1,000, 2,500, 5,000) were
-  still being evaluated when this was written. Re-running the report script adds them to `report.md`.
+- **Readouts.** The smoothed and Viterbi readouts were evaluated at the sparse checkpoints (0, 100, 500, 1,000, 2,500, 5,000) for students and EMA teachers; all 1,440 jobs completed without failures. They do not change the ordering of the conditions:
+  - Smoothing lowers physical TV by about 0.01–0.03 and raises localisation by about 0.06–0.09 for every condition.
+  - Physical TV at +5,000, filtering / smoothed / Viterbi: NLL→NLL 0.355 / 0.356 / 0.352; NLL→JEPA (EMA, Adam reset) 0.319 / 0.310 / 0.304; JEPA→JEPA 0.232 / 0.219 / 0.223; JEPA→NLL (Adam reset) 0.224 / 0.207 / 0.214.
+  - Teachers match their students to within 0.006 everywhere.
 
 ## Validation (measured)
 
