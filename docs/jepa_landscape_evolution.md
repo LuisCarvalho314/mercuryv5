@@ -161,3 +161,71 @@ resolve narrow features, and the edge metrics' corner optimum lies outside the s
 
 Exact Hessians would add most at the divergence window (250-1000, where edge eigenspaces rotate fastest and only
 250/500 are exact) and at late checkpoints of the JEPA run (near-null structure).
+
+## 7. Ground-truth dynamics by transition projection (replaces the fixed-mapping oracle as the primary reference)
+
+Code `scripts/jax_landscape_projection.py`, figures `figures/projection/` (q1-q7, `validation.md`). Each evaluated model
+is projected into the 40 physical cells with the existing protocols, alignment recomputed for every parameter vector:
+canonical (hard test-walk alignment, action-specific weights, unmatched mass and empty rows penalised - the primary
+objective), held-out hard, and soft (calibration P(cell | latent), posterior source weights). Occupancy-weighted
+action-conditioned TV against the cell dynamics; purity, concentration, coverage and open-loop accuracy retained.
+
+**Validation.** The JAX re-expression reproduces the established evaluator on all 595 evaluated points (56 checkpoints,
+56 projections, 475 grid points, 8 validation points): canonical and soft TV, non-self TV and unmatched mass to
+<= 9e-16; held-out hard TV identical except at the exactly-tied true-model points. The true model (complete 160/160
+state-action coverage) gives canonical TV 3.9e-9 (proportional to the logit smoothing, exactly 0 in the established
+evaluator) under every relabelling. It does **not** give zero soft TV: 0.0302 at the truth, independent of labelling -
+the soft projection weights rows by filtering posteriors, so it also scores state-identification ambiguity at the
+start of each walk (and held-out hard TV is 0.014-0.024). Within-observation clone permutations leave soft TV
+unchanged to 1e-16; canonical / held-out TV and purity change by up to 1.2e-3 / 0.5% because argmax ties at
+ambiguous steps are broken by clone index - the only labelling dependence left, and three orders of magnitude below
+the effects studied.
+
+**Landscapes (q1, 61 x 61 over a box twice the earlier grid).** All projected TVs share one broad basin on the
+lower-right side of the plane; the JEPA path ends inside it and the NLL path above it. Best sampled in-plane canonical
+TV 0.213 at (120, -21) vs JEPA endpoint actual 0.212 / projected 0.234, NLL endpoint 0.330 / 0.392. Soft TV has a flat
+trough running off the sampled box: continuous minimisation (full derivative) stops at 0.3891 anywhere along
+(308-346, -77) (three starts, gradient 1e-5), against 0.418 at the JEPA endpoint and 0.030 at the truth. The in-plane
+optima are far from the actual optimum (0 canonical TV at the true model, off-plane; its in-plane location is
+undefined because it depends on the clone labelling). Soft - canonical is 0.1-0.3 almost everywhere past the fork.
+
+**Checkpoints (q2, actual, independent of the PCA).** Canonical TV starts falling at ~150; the runs separate at
+250-500 (0.844 vs 0.863 at 250, 0.705 vs 0.741 at 500) and JEPA reaches 0.38 at 1000 vs 0.55, plateauing at 0.21-0.23
+from 2000; NLL keeps creeping (0.33 at 5000). Projections overstate the improvement during 150-1000 (by up to 0.3).
+
+**Teacher minima vs the ground-truth optimum (q3).** Exact canonical TV at the in-plane minimum of the evolving
+teacher's JEPA objective vs at the projected student (same plane): 0.71 vs 0.95 at 100, 0.66 vs 0.74 at 250 - ahead -;
+0.48 vs 0.41 at 500, 0.38 vs 0.33 at 750, 0.29 vs 0.24 at 1000 - behind -; equal from 2000 (0.22). The same pattern
+holds for soft TV and in the NLL run's diagnostic teacher. Distances to the in-plane canonical optimum shrink from 176
+to ~60 PC units for the JEPA-run minima, but always trail the projected student after ~250. The teacher landscape
+anticipates better dynamics only before ~250.
+
+**Gradients (q4, full space).** cos(-grad soft TV, -grad NLL) is 0.88 at initialisation and stays 0.8 until 500: early,
+the observation likelihood is the objective most aligned with the true dynamics. The latent term with the evolving
+teacher is orthogonal before 250 (|cos| < 0.03) and peaks at +0.38 at 500 in the JEPA run (vs -0.06 in the NLL run),
+then decays (0.15 at 1000, -0.05 to +0.2 later); the student's own smoothed posterior aligns better (0.74 at 500, 0.63
+at 1000, 0.2-0.44 later). Under the canonical (frozen alignment, exact a.e.) objective the latent alignment never
+exceeds +0.1 in the JEPA run. The actual Adam updates descend all ground-truth objectives until ~2000; late updates
+are of mixed sign. Full vs frozen-alignment soft gradients coincide before 250 (cos 0.99) and diverge afterwards
+(cos 0.4-0.8, frozen norm 30-60% of full): once the posterior sharpens, the dependence of the alignment on the
+parameters is a large part of the ground-truth gradient.
+
+**Curvature (q5, q7).** Across 17 fixed directions (PCs, Lanczos edges, gradients, updates), the rank correlation of
+soft-TV curvature with NLL curvature is 0.95 before 10 and decays; with the evolving latent it is -0.75 early, becomes
+positive after ~500 in the JEPA run (0.3-0.7, NLL ~0 late) but stays negative in the NLL run. H_soft (Lanczos, 120
+steps, residual < 1e-17) has curvature magnitudes ~1e-3 at both ends; its top-10 subspace overlaps the H_NLL top-20
+(0.4-0.95) and, late, the H_latent / H_JEPA top-20 (0.7-0.8 at 5000), its negative edge overlaps the H_NLL negative
+and H_latent top edges (0.3-0.6; random 0.003).
+
+**Aggregation (q6).** Because the true dynamics are deterministic, one-step TV is linear in the projected row, so
+per-latent and aggregated TV coincide exactly (gap < 3e-16): aggregation over the latents of a cell hides nothing at one
+step. Two steps: projecting the model's two-step transitions gives 2-8% lower TV than composing its one-step
+projections (JEPA 0.437 vs 0.519 at 5000): latent states carry dynamical information that the cell-level projection
+discards, i.e. the projection penalises latent ambiguity rather than concealing latent errors.
+
+**Answer.** On this evidence JEPA does not progressively construct a latent loss landscape aligned with the true
+dynamics. The teacher-induced landscape anticipates better dynamics only before ~250; its gradient alignment with the
+ground truth peaks during the divergence (0.38) and then decays, and its curvature becomes positively rank-correlated
+with the ground-truth curvature in the JEPA run only after ~500, when the student already sits near the in-plane
+optimum. The JEPA run nevertheless ends at the best canonical TV sampled on the plane (0.21) and the NLL run does not,
+so the benefit is in where the run ends up, not in a teacher landscape that leads it there.
