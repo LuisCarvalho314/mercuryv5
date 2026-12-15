@@ -318,14 +318,70 @@ def stage_atlas(args):
     jl.stage_planes(argparse.Namespace(tag=args.tag, radii=ATLAS_RADII, grid=31, coarse=3, planes=None))
 
 
+# =========================================================================== movie: moving window, fixed orientation
+def movie_directions(anchor="nll_seed=0_it=250"):
+    """Fixed unit directions (gauge-reduced) from the iteration-250 H_NLL: the stiff x most-negative pair, and the
+    saddle-escape pair (H_NLL-negative parts of the shared and split displacement to iteration 500)."""
+    Q = Qmat(); lam, V = jl.load_eig(anchor, "nll"); S = sets(lam); on = np.argsort(lam)
+    W = lambda run, it: np.asarray(np.load(jl.MECH / "runs" / run / "seed=0" / f"iteration={it}.npz")["W"])   # noqa: E731
+    z = lambda run, it: Q.T @ W(run, it).ravel()                                                            # noqa: E731
+    za = z("nll", 250); neg = S["negative"]; Pn = lambda v: V[:, neg] @ (V[:, neg].T @ v)                   # noqa: E731
+    common = Pn(0.5 * (z("nll", 500) + z("jepa", 500)) - za); split = Pn(z("jepa", 500) - z("nll", 500))
+    out = {}
+    for name, (v1, v2, lab1, lab2) in {
+            "stiff_negative": (V[:, on[-1]], V[:, on[0]], "H_NLL(250) stiffest eigenvector", "H_NLL(250) most negative eigenvector"),
+            "saddle_escape": (common, split, "shared escape (H_NLL(250)-negative part of mean displacement 250→500)",
+                              "split (H_NLL(250)-negative part of JEPA−NLL at 500, orthogonalised)")}.items():
+        v1 = v1 / np.linalg.norm(v1); v2 = v2 - (v1 @ v2) * v1; v2 = v2 / np.linalg.norm(v2)
+        out[name] = (v1, v2, lab1, lab2)
+    return Q, za, out
+
+
+def stage_movie(args):
+    jax = jl.jd.setup(); import jax.numpy as jnp
+    t0 = time.perf_counter(); run = args.run
+    Q, za, D = movie_directions(); v1, v2, lab1, lab2 = D[args.plane]
+    l1, l2 = (Q @ v1).reshape(4, 40, 40), (Q @ v2).reshape(4, 40, 40)
+    E = jl.Engine(f"{run}_seed=0_it=250")                        # compiled evaluator; W0 / targets swapped per frame
+    its = checkpoints(run); g = np.linspace(-args.radius, args.radius, args.grid); A, B = np.meshgrid(g, g, indexing="ij")
+    frames = {k: [] for k in ("nll", "lat", "heldout", "eff")}
+    arrows = {k: [] for k in ("g_nll", "g_lat", "adam", "next")}; world, centre = [], []
+    for k, it in enumerate(its):
+        C = dict(np.load(jl.MECH / "runs" / run / "seed=0" / f"iteration={it}.npz")); W = np.asarray(C["W"])
+        lq = np.asarray(E.smooth(jnp.log(jnp.asarray(C["teacher"])))[1]); E.log_qs = np.stack([lq] * 4); E.W0 = W
+        Ws = W[None] + A.ravel()[:, None, None, None] * l1[None] + B.ravel()[:, None, None, None] * l2[None]
+        r = E.evaluate(Ws)
+        frames["nll"].append(r["train_nll"].reshape(A.shape)); frames["lat"].append(r["latent"][:, 0].reshape(A.shape))
+        frames["heldout"].append(r["heldout_nll_bits"].reshape(A.shape)); frames["eff"].append(r["effective_clones"].reshape(A.shape))
+        gn = np.asarray(E._gn(jnp.asarray(W))); gl = np.asarray(E._gl(jnp.asarray(W), jnp.asarray(lq)))
+        u = jh.adam_update(C, gn if run == "nll" else gn + gl)
+        pr = lambda v: np.array([v.ravel() @ l1.ravel(), v.ravel() @ l2.ravel()])                              # noqa: E731
+        arrows["g_nll"].append(pr(gn)); arrows["g_lat"].append(pr(gl)); arrows["adam"].append(pr(u))
+        if k + 1 < len(its):
+            Wn = np.asarray(np.load(jl.MECH / "runs" / run / "seed=0" / f"iteration={its[k + 1]}.npz")["W"]); d = jl.centre(Wn) - jl.centre(W)
+            arrows["next"].append(np.append(pr(d), (pr(d) ** 2).sum() / max((d ** 2).sum(), 1e-300)))
+        else:
+            arrows["next"].append(np.array([0., 0., 0.]))
+        zt = Q.T @ W.ravel(); world.append([(zt - za) @ v1, (zt - za) @ v2])
+        centre.append([float(r["train_nll"].reshape(A.shape)[args.grid // 2, args.grid // 2]),
+                       float(r["latent"][:, 0].reshape(A.shape)[args.grid // 2, args.grid // 2])])
+        print(run, args.plane, it, f"{time.perf_counter() - t0:.0f}s", flush=True)
+    out = GEO / "movie" / f"{args.plane}_r{args.radius:g}"; out.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out / f"{run}.npz", a=g, its=np.asarray(its), world=np.asarray(world), centre=np.asarray(centre),
+                        labels=np.array([lab1, lab2]), **{f"f_{k}": np.stack(v) for k, v in frames.items()},
+                        **{f"arrow_{k}": np.stack(v) for k, v in arrows.items()})
+    print(f"movie {run} {args.plane} {time.perf_counter() - t0:.0f}s")
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", required=True, choices=["subspaces", "overlap", "weak", "trajectory", "atlas"])
+    p.add_argument("--stage", required=True, choices=["subspaces", "overlap", "weak", "trajectory", "atlas", "movie"])
     p.add_argument("--tag", default="nll_seed=0_it=250")
     p.add_argument("--grid", type=int, default=25)
     p.add_argument("--only", nargs="*", help="trajectory stage: compute only these planes")
+    p.add_argument("--run", default="nll"); p.add_argument("--plane", default="saddle_escape"); p.add_argument("--radius", type=float, default=3.)
     args = p.parse_args()
-    dict(subspaces=stage_subspaces, overlap=stage_overlap, weak=stage_weak, trajectory=stage_trajectory, atlas=stage_atlas)[args.stage](args)
+    dict(subspaces=stage_subspaces, overlap=stage_overlap, weak=stage_weak, trajectory=stage_trajectory, atlas=stage_atlas, movie=stage_movie)[args.stage](args)
 
 
 if __name__ == "__main__":
