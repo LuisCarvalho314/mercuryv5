@@ -380,12 +380,17 @@ def prototype_statistics(comp, mu=None):
 
 
 def train_composer(model, x, a, config: JepaConfig, callback=None, objective="jepa", unfreeze_epoch=None,
-                   snapshot_every=None, alignment=False):
+                   snapshot_every=None, alignment=False, resume=None, checkpoint=None):
     """objective 'jepa' (EMA teacher, latent KL) or 'nll' (causal next-observation NLL; no teacher). The
     optimiser, windows, segments, epochs and detaching are identical. Returns (history, teacher or None).
     Frozen experts (model.set_frozen(True)) receive no gradient; unfreeze_epoch unfreezes them at that epoch
     (predefined). snapshot_every records expert transition tensors; alignment records the cosine between the
-    composer-mediated gradient on each expert and that expert's own channel-NLL gradient (diagnostic only)."""
+    composer-mediated gradient on each expert and that expert's own channel-NLL gradient (diagnostic only).
+
+    resume / checkpoint (optional, Phase 14): resume = dict(epoch, steps, optimiser, [teacher], elapsed) restores the
+    epoch-boundary training state (the caller restores the parameters); checkpoint(state) is called after every
+    epoch with that state. Beliefs reset at every epoch start, so this state is complete and a resumed run is
+    bit-identical to an uninterrupted one."""
     if objective not in ("jepa", "nll"):
         raise ValueError("objective must be 'jepa' or 'nll'")
     jepa = objective == "jepa"
@@ -404,8 +409,15 @@ def train_composer(model, x, a, config: JepaConfig, callback=None, objective="je
     with torch.no_grad():
         teacher = dict(experts=[layer.log_T().exp().clone() for layer in ls], composer=comp.ema_state())
     groups = model.parameter_groups()
-    history, started, steps = [], time.perf_counter(), 0
-    for epoch in range(config.epochs):
+    history, started, steps, first = [], time.perf_counter(), 0, 0
+    if resume is not None:
+        if unfreeze_epoch is not None:
+            raise ValueError("resume is not supported together with unfreeze_epoch")
+        optimiser.load_state_dict(resume["optimiser"])
+        teacher = dict(experts=[torch.as_tensor(t).clone() for t in resume["teacher"]["experts"]],
+                       composer={k: torch.as_tensor(v).clone() for k, v in resume["teacher"]["composer"].items()})
+        steps, first, started = resume["steps"], resume["epoch"], started - resume.get("elapsed", 0.)
+    for epoch in range(first, config.epochs):
         unfrozen_at_step = None
         if unfreeze_epoch is not None and epoch == unfreeze_epoch:
             model.set_frozen(False)
@@ -482,6 +494,11 @@ def train_composer(model, x, a, config: JepaConfig, callback=None, objective="je
         history.append(record)
         if callback:
             callback(record)
+        if checkpoint:
+            checkpoint(dict(epoch=epoch + 1, steps=steps, optimiser=optimiser.state_dict(),
+                            teacher=dict(experts=[t.clone() for t in teacher["experts"]],
+                                         composer={k: v.clone() for k, v in teacher["composer"].items()}),
+                            elapsed=time.perf_counter() - started))
     if not jepa:
         return history, None
     return history, dict(experts=[t.numpy() for t in teacher["experts"]],

@@ -176,12 +176,12 @@ class DeepCSCG(torch.nn.Module):
                 log_w = torch.log_softmax(features @ self.gate_V.T + self.gate_b, dim=-1)
                 gate = log_w.exp()
             else:
-                log_w = torch.full((log_f[0].shape[0], 2), -math.log(2.), dtype=log_f[0].dtype)
+                log_w = torch.full((log_f[0].shape[0], 2), -math.log(2.), dtype=log_f[0].dtype, device=log_f[0].device)
             log_c = torch.cat([log_f[0] + log_w[:, :1], log_f[1] + log_w[:, 1:]], dim=-1)
         log_e = log_c[:, self.output.clone_symbol]
         # Exact zeros outside C(x): the potentials are already NEG_INF there; re-mask so the
         # floor does not depend on how many NEG_INF terms were summed.
-        return torch.maximum(log_e + self.output.obs_mask[x], torch.tensor(NEG_INF, dtype=log_e.dtype)), gate
+        return torch.maximum(log_e + self.output.obs_mask[x], torch.tensor(NEG_INF, dtype=log_e.dtype, device=log_e.device)), gate
 
     @staticmethod
     def lesioned(layer, log_f, x):
@@ -210,7 +210,7 @@ class DeepCSCG(torch.nn.Module):
         x_now (x_t) is needed only for evidence lesions of the beliefs fed at time t.
         """
         action, x_next = torch.as_tensor(action), torch.as_tensor(x_next)
-        rows = torch.arange(x_next.shape[0])
+        rows = torch.arange(x_next.shape[0], device=x_next.device)
         logs_T = [e.log_T() for e in self.experts]
         expert_pred = [e.predict(lf, action, lT) for e, lf, lT in zip(self.experts, state["log_f"], logs_T)]
         expert_obs = [e.obs_log_prob(p) for e, p in zip(self.experts, expert_pred)]
@@ -329,7 +329,7 @@ def segments(n, segment_length):
     return [(s * L, (s + 1) * L) for s in range(S)]
 
 
-def train(model, x, a, config: TrainConfig, callback=None):
+def train(model, x, a, config: TrainConfig, callback=None, resume=None, checkpoint=None):
     """Truncated BPTT over a fixed training prefix, identical for every arm.
 
     The prefix is split into S equal contiguous segments processed as a batch (S = N / 500); each
@@ -337,20 +337,29 @@ def train(model, x, a, config: TrainConfig, callback=None):
     belief of the previous window (computed under the parameters in force then), is scored by
     the next-observation NLL, and is followed by one Adam step. Beliefs reset to the clone prior at
     every epoch start. Transitions between segments (S - 1 of N - 1) are not used.
+
+    resume / checkpoint (optional, Phase 14): resume = dict(epoch, steps, optimiser, [teacher], elapsed) restores the
+    epoch-boundary training state (the caller restores the parameters); checkpoint(state) is called after every
+    epoch with that state. Beliefs reset at every epoch start, so this state is complete and a resumed run is
+    bit-identical to an uninterrupted one.
     """
     torch.set_num_threads(1)
     x = np.asarray(x, dtype=np.int64); a = np.asarray(a, dtype=np.int64)
     if len(a) != len(x) - 1:
         raise ValueError("Actions must be source aligned with length n - 1")
     spans = segments(len(x), config.segment_length)
-    X = torch.as_tensor(np.stack([x[s:e] for s, e in spans]))            # [S, L]
-    A = torch.as_tensor(np.stack([a[s:e - 1] for s, e in spans]))        # [S, L - 1]
+    device = next(model.parameters()).device                              # CPU unless the model was moved
+    X = torch.as_tensor(np.stack([x[s:e] for s, e in spans])).to(device)            # [S, L]
+    A = torch.as_tensor(np.stack([a[s:e - 1] for s, e in spans])).to(device)        # [S, L - 1]
     L = X.shape[1]
     optimiser = torch.optim.Adam(model.parameters(), lr=config.learning_rate, betas=config.betas,
                                  eps=config.epsilon)
     groups = model.parameter_groups()
-    history, started, steps = [], time.perf_counter(), 0
-    for epoch in range(config.epochs):
+    history, started, steps, first = [], time.perf_counter(), 0, 0
+    if resume is not None:
+        optimiser.load_state_dict(resume["optimiser"])
+        steps, first, started = resume["steps"], resume["epoch"], started - resume.get("elapsed", 0.)
+    for epoch in range(first, config.epochs):
         state = model.init_state(X[:, 0])
         totals = dict(loss=0., nll=0., transitions=0, **{f"grad_{g}": 0. for g in groups})
         windows = 0
@@ -383,6 +392,9 @@ def train(model, x, a, config: TrainConfig, callback=None):
         history.append(record)
         if callback:
             callback(record)
+        if checkpoint:
+            checkpoint(dict(epoch=epoch + 1, steps=steps, optimiser=optimiser.state_dict(),
+                            elapsed=time.perf_counter() - started))
     return history
 
 

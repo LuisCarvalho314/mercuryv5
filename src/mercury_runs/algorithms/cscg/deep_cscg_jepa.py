@@ -199,10 +199,16 @@ def effective_clones(layer, occupancy):
     return values
 
 
-def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None, probe=None, probe_every=None):
+def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None, probe=None, probe_every=None, resume=None,
+               checkpoint=None):
     """Pure JEPA training. Identical data handling and optimiser to deep_cscg.train; only the loss differs.
     probe(model, teacher_log_T, X, A) -> dict is called (diagnostic only, no effect on training) before the first
-    epoch and after every probe_every epochs; its output is stored in the history record."""
+    epoch and after every probe_every epochs; its output is stored in the history record.
+
+    resume / checkpoint (optional, Phase 14): resume = dict(epoch, steps, optimiser, [teacher], elapsed) restores the
+    epoch-boundary training state (the caller restores the parameters); checkpoint(state) is called after every
+    epoch with that state. Beliefs reset at every epoch start, so this state is complete and a resumed run is
+    bit-identical to an uninterrupted one."""
     check_model(model, config.objective)
     torch.set_num_threads(1)
     x = np.asarray(x, dtype=np.int64); a = np.asarray(a, dtype=np.int64)
@@ -218,12 +224,16 @@ def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None, probe=N
     with torch.no_grad():
         teacher = [layer.log_T().exp().clone() for layer in ls]
     groups = model.parameter_groups()
-    history, started, steps = [], time.perf_counter(), 0
+    history, started, steps, first = [], time.perf_counter(), 0, 0
     probes = {}
-    if probe is not None and probe_every:
+    if resume is not None:
+        optimiser.load_state_dict(resume["optimiser"])
+        teacher = [torch.as_tensor(t).clone() for t in resume["teacher"]]
+        steps, first, started = resume["steps"], resume["epoch"], started - resume.get("elapsed", 0.)
+    elif probe is not None and probe_every:
         probes[0] = probe(model, [t.log() for t in teacher], X, A)
         started = time.perf_counter()
-    for epoch in range(config.epochs):
+    for epoch in range(first, config.epochs):
         log_f = init_beliefs(model, X[:, 0])
         log_h = [lf.detach().clone() for lf in log_f]
         totals, transitions, windows = {}, 0, 0
@@ -271,6 +281,9 @@ def train_jepa(model: DeepCSCG, x, a, config: JepaConfig, callback=None, probe=N
         history.append(record)
         if callback:
             callback(record)
+        if checkpoint:
+            checkpoint(dict(epoch=epoch + 1, steps=steps, optimiser=optimiser.state_dict(),
+                            teacher=[t.clone() for t in teacher], elapsed=time.perf_counter() - started))
     return history, [t.numpy() for t in teacher]
 
 
