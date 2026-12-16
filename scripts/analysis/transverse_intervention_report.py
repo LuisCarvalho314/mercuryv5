@@ -331,6 +331,108 @@ def fig_objective_diagnostics():
     fig.savefig(FIG / "tvo13_objective_plane_diagnostics.png", dpi=105); plt.close(fig); print("wrote tvo13_objective_plane_diagnostics")
 
 
+PERM_ARMS = (("nll", "NLL", "#257de0"), ("full", "EMA full JEPA", "#8a8a8a"), ("ofull", "ORACLE full", "#191919"))
+
+
+def fig_perm_tracking():
+    """Clone -> cell assignment tracking (scripts/jax_clone_permutation.py track; cells for evaluation only)."""
+    T = json.loads((O / "clone_perm" / "track.json").read_text())
+    panels = (("purity", "clone purity (sum_c max_cell M / total)", None), ("H_filter", "filtering-posterior entropy (nats)", None),
+              ("changed", "clones whose Hungarian cell changed since the previous checkpoint", None), ("turn_deg", "turning angle between consecutive segments (deg)", None),
+              ("c", "gradient interaction c = g_l.g_n / |g_n|^2", (-1.2, 1.2)), ("lam_min", "most negative stored Lanczos eigenvalue (NLL arm: H_NLL; EMA: H_JEPA)", None))
+    fig, axs = plt.subplots(2, 3, figsize=(19, 9), layout="constrained"); axs = axs.ravel()
+    for ax, (k, t, yl) in zip(axs, panels):
+        for arm, lab, c in PERM_ARMS:
+            rows = [r for r in T[arm] if r.get(k) is not None]
+            if rows:
+                ax.plot([r["iteration"] for r in rows], [r[k] for r in rows], "-o", ms=3, color=c, label=lab)
+        ax.axvspan(100, 500, color="#fff3bf", zorder=0); ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.set_title(t, fontsize=9); ax.set_xlabel("iteration")
+        if yl:
+            ax.set_ylim(*yl)
+        ax.legend(fontsize=7)
+    fig.suptitle("Clone-to-state assignment and its context through training (seed 0; shaded: iterations 100-500). 'changed' counts reassignments of the "
+                 "within-symbol Hungarian clone->cell map; early values (purity < 0.3) reflect near-uniform posteriors.", fontsize=10)
+    fig.savefig(FIG / "tvo14_clone_tracking.png", dpi=105); plt.close(fig); print("wrote tvo14_clone_tracking")
+
+
+def fig_perm_geometry():
+    """Pairwise within-symbol permutation directions vs matched random controls (scripts/jax_clone_permutation.py perm)."""
+    fig, axs = plt.subplots(2, 3, figsize=(20, 10), layout="constrained"); axs = axs.ravel()
+    for arm, lab, c in PERM_ARMS:
+        R = json.loads((O / "clone_perm" / f"perm_{arm}.json").read_text()); its = sorted(map(int, R))
+        g = lambda f: [f(R[str(i)]) for i in its]                                                  # noqa: E731
+        for kind, st, nm in (("perm", "-o", "pair swaps"), ("sup", "--s", "support-matched random"), ("iso", ":^", "isotropic random")):
+            axs[0].plot(its, g(lambda r: np.mean(np.array(r["ray_nll"][kind]) < 0)), st, color=c, ms=4, label=f"{lab}: {nm}")
+            axs[1].plot(its, g(lambda r: np.median(r["ray_arm"][kind])), st, color=c, ms=4)
+            if arm != "ofull":
+                key = ("jepa" if arm == "full" else "nll") + "_neg"
+                axs[2].plot(its, g(lambda r: np.mean(r["overlap"][key][kind])), st, color=c, ms=4)
+        axs[2].plot(its, g(lambda r: 20 / 6240), "-", color="r", lw=.8) if arm == "nll" else None
+        nx = [i for i in its if "next" in R[str(i)]]
+        axs[3].plot(nx, [np.max(np.abs(R[str(i)]["next"]["cos_swaps"])) if R[str(i)]["next"]["cos_swaps"] else np.nan for i in nx], "-o", color=c, ms=4, label=f"{lab}: realised swaps")
+        axs[3].plot(nx, [R[str(i)]["next"]["abs_cos_all_pairs_max"] for i in nx], "--s", color=c, ms=4, label=f"{lab}: best of all 189 pairs")
+        axs[3].plot(nx, [R[str(i)]["next"]["abs_cos_sup_max"] for i in nx], ":^", color=c, ms=4, label=f"{lab}: best of 64 support-matched random")
+        axs[4].plot(its, g(lambda r: np.mean(r["planes"]["own_pca"]["captured"])), "-o", color=c, ms=4, label=f"{lab}: own trajectory-PCA plane")
+        axs[4].plot(its, g(lambda r: np.mean([np.mean(r["planes"][f"obj_{q}"]["captured"]) for q in (0, 100, 250, 500, 5000)])), "--s", color=c, ms=4, label=f"{lab}: objective planes (mean of 5)")
+        axs[4].plot(its, g(lambda r: np.mean(r["planes"]["own_pca"]["captured_iso"])), ":", color=c, lw=1)
+        axs[5].plot(its, g(lambda r: np.median(np.array(r["planes"]["own_pca"]["off_perm"]) - r["planes"]["own_pca"]["off_ckpt"])), "-o", color=c, ms=4, label=f"{lab}: own PCA")
+        axs[5].plot(its, g(lambda r: np.median(r["norm"])), ":", color=c, lw=1.2, label=f"{lab}: median |d|")
+    titles = ("fraction of directions with NEGATIVE NLL curvature (exact HVP Rayleigh quotients)", "median curvature of the arm's own objective along the direction",
+              "overlap with the stored 20-dim negative-curvature eigenspace (red: random expectation 20/6240)", "|cos(next actual segment, direction)|",
+              "fraction of |d|^2 captured by the plane (dotted: isotropic random)", "increase in off-plane distance of the permuted point (median) and median |d|")
+    for ax, t in zip(axs, titles):
+        ax.set_xscale("symlog", linthresh=10); ax.set_xlim(40, 5500); ax.set_title(t, fontsize=9); ax.set_xlabel("checkpoint iteration"); ax.axvspan(100, 500, color="#fff3bf", zorder=0)
+    axs[1].set_yscale("symlog", linthresh=1e-6); axs[2].set_yscale("log"); axs[4].set_yscale("log")
+    for ax in (axs[0], axs[3], axs[4], axs[5]):
+        ax.legend(fontsize=6.5)
+    fig.suptitle("Within-symbol pair permutations (all 189 pairs per checkpoint, gauge-reduced logits, no relabelling) vs norm-matched isotropic and support-matched random directions", fontsize=10)
+    fig.savefig(FIG / "tvo15_permutation_geometry.png", dpi=100); plt.close(fig); print("wrote tvo15_permutation_geometry")
+
+
+def fig_perm_paths(its=(100, 250, 500, 1000, 5000)):
+    """Exact interpolation W -> W' (pair swap) along the actual high-dimensional straight path; 5 metrics."""
+    keys = (("nll", "observation NLL"), ("okl", "oracle KL (fixed oracle correspondence)"), ("C", "intrinsic consistency C"), ("soft_tv", "soft TV"), ("canonical_tv", "canonical TV"))
+    fig, axs = plt.subplots(len(PERM_ARMS), len(keys), figsize=(4.3 * len(keys), 3.6 * len(PERM_ARMS)), layout="constrained", squeeze=False)
+    cm = plt.get_cmap("viridis")
+    for r, (arm, lab, _) in enumerate(PERM_ARMS):
+        R = json.loads((O / "clone_perm" / f"perm_{arm}.json").read_text())
+        for q, it in enumerate(its):
+            for pth in R[str(it)]["paths"]:
+                for j, (k, t) in enumerate(keys):
+                    y = np.array(pth[k]) - pth[k][0]
+                    axs[r, j].plot(pth["s"], y, "-" if pth["realised"] else ":", color=cm(q / (len(its) - 1)), lw=1.4 if pth["realised"] else .9,
+                                   label=f"it {it}" if (j == 0 and pth is R[str(it)]["paths"][0]) else None)
+        for j, (k, t) in enumerate(keys):
+            axs[r, j].set_title(f"{lab}: {t} - value at s = 0", fontsize=8.5); axs[r, j].set_xlabel("s (0: checkpoint, 1: pair-swapped)"); axs[r, j].axhline(0, color="k", lw=.5)
+        axs[r, 0].legend(fontsize=7)
+    fig.suptitle("Interpolation between each checkpoint and its pair-swapped copy (solid: swaps realised in the next interval; dotted: 4 cheapest pairs). "
+                 "NLL, C, soft / canonical TV are permutation-invariant (equal endpoints): any bump is an interpolation barrier; the oracle KL is not invariant.", fontsize=10)
+    fig.savefig(FIG / "tvo16_permutation_paths.png", dpi=100); plt.close(fig); print("wrote tvo16_permutation_paths")
+
+
+def fig_perm_planes(it=250):
+    """Permutation displacements drawn on existing landscapes: each arm's own trajectory-PCA plane and the iteration-250
+    objective plane (NLL surface). Arrows: all 189 pair swaps from the checkpoint at `it`, true in-plane length."""
+    fig, axs = plt.subplots(2, len(PERM_ARMS), figsize=(6.2 * len(PERM_ARMS), 11.5), layout="constrained", squeeze=False)
+    OPz = np.load(O / "objective_plane" / "objective_plane_it250.npz")
+    for col, (arm, lab, c) in enumerate(PERM_ARMS):
+        R = json.loads((O / "clone_perm" / f"perm_{arm}.json").read_text())[str(it)]
+        for row, (key, D) in enumerate((("own_pca", np.load(O / f"pca_{arm}_s0.npz")), ("obj_250", OPz))):
+            ax = axs[row, col]; g = D["grid"]; V = D["nll"]; L = np.geomspace(V.min(), np.quantile(V, .97), 22)
+            ax.contourf(g, g, V.T, levels=L, cmap="magma_r", extend="both"); ax.contour(g, g, V.T, levels=L[::2], colors="w", linewidths=.3, alpha=.5)
+            xy = D["xy"] if key == "own_pca" else D[f"xy_{arm}_250"]
+            ax.plot(xy[:, 0], xy[:, 1], "-", color="w", lw=3); ax.plot(xy[:, 0], xy[:, 1], "-", color=c, lw=1.5)
+            P = R["planes"][key]; x0 = np.array(P["xy_ckpt"]); dxy = np.array(P["dxy"])
+            ax.quiver(np.full(len(dxy), x0[0]), np.full(len(dxy), x0[1]), dxy[:, 0], dxy[:, 1], angles="xy", scale_units="xy", scale=1, color="#4dabf7", width=.003, zorder=6)
+            ax.plot(*x0, "*", color="#ffd43b", ms=12, mec="k", zorder=7)
+            cap = np.array(P["captured"]); off = np.array(P["off_perm"]) - P["off_ckpt"]
+            ax.set_title(f"{lab}, it {it}: {'own trajectory-PCA plane' if key == 'own_pca' else 'objective plane (ref 250)'} (NLL)\n189 swaps: captured |Bd|^2/|d|^2 mean {cap.mean():.4f} (max {cap.max():.3f}); "
+                         f"off-plane +{np.median(off):.0f} (median), |d| median {np.median(R['norm']):.0f}", fontsize=8.5)
+            ax.set_aspect("equal")
+    fig.suptitle(f"Pair-swap displacements at iteration {it} projected onto existing landscape planes (arrows at true in-plane scale; star: checkpoint)", fontsize=10)
+    fig.savefig(FIG / "tvo17_permutation_on_planes.png", dpi=100); plt.close(fig); print("wrote tvo17_permutation_on_planes")
+
+
 def fig_pair(a="perp", b="full", seed=0):
     """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
     physical TV; both trajectories overlaid; explained variance and off-plane distance."""
@@ -502,6 +604,8 @@ if __name__ == "__main__":
         fig_training(E, arms=("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo1_training",
                      title="ORACLE teacher (fixed exact ground-truth transitions, fixed clone correspondence): trajectories and gradient interaction. NLL baseline reused. Seed 0 thick, seeds 1-2 thin.")
         fig_vs_ema(E)
+        if (O / "clone_perm" / "perm_ofull.json").exists():
+            fig_perm_tracking(); fig_perm_geometry(); fig_perm_paths(); fig_perm_planes()
         if (O / "objective_plane" / "objective_plane_it5000.npz").exists():
             fig_objective_planes(); fig_objective_diagnostics()
         if (O / "pca_full_ofull_s0.npz").exists():
