@@ -116,3 +116,61 @@ def animate(G):
 
 if __name__ == "__main__":
     G = load(); static(G); animate(G)
+
+
+def stage2(G):
+    """Stage-2 recovery trajectories projected into the same global plane (no refit): fixed basis, origin, limits, levels.
+    Row 1: NLL and TV landscapes with all recoveries + off-plane distance; row 2: JEPA loss with the JEPA run's teacher
+    frozen at the start iteration and that iteration's recoveries; row 3: TV, view zoomed on each iteration's starts
+    (same surface and levels; only the view window changes)."""
+    import perturbation_report as pr
+    S = json.loads(str(G["summary"])); lev = levels(G); its = list(G["its"]); R = dict(np.load(LAND / "perturbation/global/stage2_global.npz"))
+    lab = [str(x) for x in R["labels"]]; g = G["grid"]
+    fig, axs = plt.subplots(3, 3, figsize=(18, 17.5), layout="constrained")
+
+    def traces(ax, which, lw=1.1):
+        for run in ("nll", "jepa"):
+            mk = RUN[run][1]
+            for it in which:
+                for kind, ls in (("nll", "-"), ("jepa", "--")):
+                    xy = R[f"{run}|{it}|{kind}|xy"]
+                    for n, l in enumerate(lab):
+                        c = pr.S2C.get(l, "#888888")
+                        ax.plot(xy[n, :, 0], xy[n, :, 1], ls, color=c, lw=lw, zorder=7)
+                        ax.scatter(*xy[n, -1], s=14, marker=mk, color=c, edgecolor="k", lw=.4, zorder=8)
+                    ax.scatter(xy[:, 0, 0], xy[:, 0, 1], s=22, marker=mk, facecolor="none", edgecolor="k", lw=.7, zorder=8)
+
+    for ax, V, lv, cm, t in ((axs[0, 0], G["nll"], lev["nll"], "magma_r", "observation NLL"), (axs[0, 1], G["tv"], lev["tv"], "viridis", "physical TV (soft projection)")):
+        surface(ax, G, V, lv, cm); overlay(ax, G, perturbations=False); traces(ax, (500, 1500, 5000)); ax.set_title(t + ": all Stage-2 recoveries"); axis_labels(ax, S)
+    axs[0, 0].legend(loc="upper right", fontsize=7)
+    ax = axs[0, 2]; x0 = 0
+    for run in ("nll", "jepa"):
+        for it in (500, 1500, 5000):
+            for kind, hatch in (("nll", None), ("jepa", "//")):
+                off = R[f"{run}|{it}|{kind}|off"]
+                ax.bar(x0, off[:, 0].mean(), color="#cccccc", edgecolor="k", lw=.5, width=.8)
+                ax.bar(x0, off[:, -1].mean() - off[:, 0].mean(), bottom=off[:, 0].mean(), color="#e8590c" if off[:, -1].mean() > off[:, 0].mean() else "#00b894",
+                       edgecolor="k", lw=.5, width=.8, hatch=hatch)
+                x0 += 1
+            x0 += .6
+    ticks = [f"{RUN[r][0].split('-')[0]} {it}\n(NLL | JEPA)" for r in ("nll", "jepa") for it in (500, 1500, 5000)]
+    ax.set_xticks([.5 + 2.6 * i for i in range(6)]); ax.set_xticklabels(ticks, fontsize=7)
+    ax.set_ylabel("mean distance from the plane over the 9 starts"); ax.set_title("off-plane displacement: grey = at the start; coloured = change over\n"
+                                                                                  "300 resumed steps (orange up, green down; hatched = resumed under JEPA)")
+    for c, it in enumerate((500, 1500, 5000)):
+        ax = axs[1, c]; k = its.index(it)
+        surface(ax, G, G["nll"] + G["lat"][..., 1, k], lev["jepa"], "magma_r"); overlay(ax, G, perturbations=False); traces(ax, (it,))
+        ax.set_title(f"JEPA loss, JEPA-run teacher frozen at {it}: recoveries started at {it}"); axis_labels(ax, S)
+        ax = axs[2, c]; surface(ax, G, G["tv"], lev["tv"], "viridis"); overlay(ax, G, perturbations=False); traces(ax, (it,), lw=1.6)
+        P = np.concatenate([R[f"{r}|{it}|{q}|xy"].reshape(-1, 2) for r in ("nll", "jepa") for q in ("nll", "jepa")])
+        lo, hi = P.min(0), P.max(0); pad = .15 * (hi - lo).max() + 2; cx = (lo + hi) / 2; h = (hi - lo).max() / 2 + pad
+        ax.set_xlim(max(g[0], cx[0] - h), min(g[-1], cx[0] + h)); ax.set_ylim(max(g[0], cx[1] - h), min(g[-1], cx[1] + h))
+        ax.set_title(f"physical TV, view zoomed on the starts at {it} (same plane and levels)"); axis_labels(ax, S)
+    hs = [plt.Line2D([], [], color=pr.S2C.get(l, "#888888"), lw=2, label=l) for l in lab]
+    hs += [plt.Line2D([], [], color="k", ls="-", label="resumed under NLL"), plt.Line2D([], [], color="k", ls="--", label="resumed under JEPA"),
+           plt.Line2D([], [], marker="o", ls="", mfc="none", mec="k", label="start (circle: NLL-trained ckpt, square: JEPA-trained)")]
+    fig.legend(handles=hs, loc="lower center", ncol=6, fontsize=7.5, bbox_to_anchor=(.5, -.03))
+    fig.suptitle("Stage 2 recoveries (300 steps from perturbed checkpoints at 500 / 1500 / 5000) projected into the ONE global joint-PCA plane: "
+                 "same basis, origin, axis limits and contour levels as global_landscapes.png; no refit.\n"
+                 "Recovery states lie 20-58 off the plane (bar panel); surface values at a projected point are not its own losses.", fontsize=9.5)
+    fig.savefig(FIG / "global_stage2.png", dpi=105, bbox_inches="tight"); plt.close(fig); print("wrote global_stage2")

@@ -136,8 +136,9 @@ def fig_endpoints():
             for kind, mk in (("nll", "o"), ("jepa", "s")):
                 V = s[f"{kind}_vals"]; e = V[:, -1]; st = V[:, 0]
                 for n, l in enumerate(lab):
-                    ax.annotate("", xy=(e[n, 0], e[n, 2]), xytext=(st[n, 0], st[n, 2]),
-                                arrowprops=dict(arrowstyle="-|>", color=S2C.get(l, "#cccccc"), lw=.8, alpha=.6, ls="-" if kind == "nll" else "--"))
+                    an = ax.annotate("", xy=(e[n, 0], e[n, 2]), xytext=(st[n, 0], st[n, 2]),
+                                     arrowprops=dict(arrowstyle="-|>", color=S2C.get(l, "#cccccc"), lw=.8, alpha=.6, ls="-" if kind == "nll" else "--"))
+                    an.arrow_patch.set_clip_path(ax.patch)                     # starts often lie outside the endpoint-scaled panel
                     ax.scatter(e[n, 0], e[n, 2], marker=mk, s=40, color=S2C.get(l, "#cccccc"), edgecolor="k", lw=.5, zorder=4,
                                label=l if kind == "nll" else None)
                 disp_tv = e[1:, 2].std(); disp_nll = e[1:, 0].std()
@@ -146,7 +147,7 @@ def fig_endpoints():
             ax.set_xlabel("observation NLL"); ax.set_ylabel("physical TV"); ax.set_title(f"{RUNS[r]} checkpoint, iteration {it}")
     axs[0, 0].legend(fontsize=6, loc="lower right")
     fig.suptitle("Stage 2 endpoints: start (arrow tail) -> endpoint after resuming under NLL (circles) or JEPA (squares). "
-                 "Spread = standard deviation over the perturbed starts.", fontsize=9.5)
+                 "Spread = standard deviation over the perturbed starts. Panels are scaled to the endpoints; arrows are clipped (starts often lie outside).", fontsize=9.5)
     save(fig, "pert4_endpoints")
 
 
@@ -155,9 +156,6 @@ def main():
         fig_landscapes(it)
     fig_cloud(); fig_recovery(); fig_endpoints(); fig_joint(); fig_joint(with_s2=True)
 
-
-if __name__ == "__main__":
-    main()
 
 
 # ================================================================== joint plane (both checkpoints, shared basis and levels)
@@ -235,3 +233,7 @@ def fig_joint(with_s2=False):
                  "(absolute values, shared across iterations).\nPerturbations and traces are projections of off-plane points. TV: darker = closer to the true dynamics.", fontsize=9.5)
     save(fig, "pert5_joint_landscapes" + ("_recovery" if with_s2 else ""))
 
+
+
+if __name__ == "__main__":
+    main()
