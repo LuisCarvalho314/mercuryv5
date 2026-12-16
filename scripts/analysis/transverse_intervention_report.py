@@ -433,6 +433,112 @@ def fig_perm_planes(it=250):
     fig.savefig(FIG / "tvo17_permutation_on_planes.png", dpi=100); plt.close(fig); print("wrote tvo17_permutation_on_planes")
 
 
+def _soft():
+    return json.loads((O / "soft_assign" / "soft.json").read_text()), np.load(O / "soft_assign" / "soft.npz")
+
+
+def fig_soft_tracking():
+    """Soft responsibilities from filtering posteriors (scripts/jax_soft_assignment.py; no hard assignments)."""
+    R, _ = _soft()
+    panels = (("I_norm", "functional differentiation I(Z;S|X) / H(S|X)", None), ("H_filter", "filtering-posterior entropy (nats)", None),
+              ("eff18", "effective clones used, 18-clone symbol (occupancy exp-entropy)", None), ("near_unused", "near-unused clones (occupancy < 0.1 / K_x of symbol)", None),
+              ("drift_tv", "soft assignment drift (occupancy-weighted TV of P(s|z), clone ids fixed)", None), ("dist_G_true", "perm.-invariant distance to the true model |G - G_true|_F", None))
+    fig, axs = plt.subplots(2, 4, figsize=(24, 9.5), layout="constrained"); axs = axs.ravel()
+    for ax, (k, t, _) in zip(axs, panels):
+        for arm, lab, c in PERM_ARMS:
+            rows = R["arms"][arm]["rows"]
+            y = [r["eff_clones_per_symbol"].get("8") if k == "eff18" else r.get(k) for r in rows]
+            ax.plot([r["iteration"] for r in rows], [np.nan if v is None else v for v in y], "-o", ms=3, color=c, label=lab)
+        ax.set_title(t, fontsize=9)
+    ax = axs[6]; its = [r["iteration"] for r in R["arms"]["nll"]["rows"]]
+    for (pair, v), st in zip(R["cross"].items(), ("-", "--", ":")):
+        ax.plot(its, v, st, color="k", lw=1.6, label=pair.replace("|", " vs ").replace("ofull", "ORACLE").replace("full", "EMA").replace("nll", "NLL"))
+    ax.set_title("permutation-invariant functional distance between arms |G_A - G_B|_F", fontsize=9)
+    ax = axs[7]
+    for arm, lab, c in PERM_ARMS:
+        rows = R["arms"][arm]["rows"]; ax.plot([r["iteration"] for r in rows], [r["canonical_tv"] for r in rows], "-o", ms=3, color=c, label=lab)
+    ax.set_title("canonical physical TV (reference)", fontsize=9)
+    for ax in axs:
+        ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.axvspan(100, 500, color="#fff3bf", zorder=0); ax.set_xlabel("iteration"); ax.legend(fontsize=7)
+    fig.suptitle(f"Soft clone -> state responsibilities J[z, s] = mean_t p_filter,t(z) [s_t = s] (seed 0; true cells for evaluation only). "
+                 f"Ceiling H(S|X) = {R['H_S_given_X']:.3f} nats; the true model reaches I/H = {R['true_model']['I'] / R['H_S_given_X']:.3f}. Shaded: 100-500.", fontsize=10)
+    fig.savefig(FIG / "tvo18_soft_assignment_tracking.png", dpi=100); plt.close(fig); print("wrote tvo18_soft_assignment_tracking")
+
+
+def fig_soft_pca():
+    """Trajectories in soft-assignment space (Hellinger embedding sqrt J) vs the existing parameter-PCA trajectories."""
+    R, S = _soft()
+    fig, axs = plt.subplots(2, 4, figsize=(24, 11), layout="constrained")
+    for col, (arm, lab, c) in enumerate(PERM_ARMS):
+        its = list(S[f"its_{arm}"])
+        for row, (xy, t) in enumerate(((S[f"pca_{arm}"], f"soft-assignment PCA (own run; evr {R['arms'][arm]['pca_evr'][0]:.0%} / {R['arms'][arm]['pca_evr'][1]:.0%})"),
+                                       (np.load(O / f"pca_{arm}_s0.npz")["xy"], "existing parameter PCA (own run, gauge-reduced logits)"))):
+            ax = axs[row, col]; ax.plot(xy[:, 0], xy[:, 1], "-", color=c, lw=1.5); ax.scatter(xy[:, 0], xy[:, 1], c=np.log10(np.array(its) + 1), cmap="viridis", s=22, zorder=5)
+            for it, p in zip(its, xy):
+                if it in (100, 250, 500, 1000, 5000):
+                    ax.annotate(str(it), p, xytext=(4, 4), textcoords="offset points", fontsize=7)
+            ax.set_title(f"{lab}: {t}", fontsize=9)
+    ax = axs[0, 3]
+    for arm, lab, c in PERM_ARMS:
+        P = S[f"joint_{arm}"]; its = list(S[f"its_{arm}"]); ax.plot(P[:, 0], P[:, 1], "-o", ms=3, color=c, label=lab)
+        for it, p in zip(its, P):
+            if it in (250, 500, 1000, 5000):
+                ax.annotate(str(it), p, xytext=(4, 4), textcoords="offset points", fontsize=7, color=c)
+    ax.plot(*S["joint_true"], "*", color="#ffd43b", ms=16, mec="k", label="true model"); ax.legend(fontsize=7)
+    ax.set_title(f"joint soft-assignment PCA, raw clone labels (evr {R['joint_evr'][0]:.0%} / {R['joint_evr'][1]:.0%})", fontsize=9)
+    ax = axs[1, 3]
+    for arm, lab, c in PERM_ARMS:
+        rows = [r for r in R["arms"][arm]["rows"] if r.get("turn_param_deg") is not None and r.get("turn_assign_deg") is not None]
+        ax.scatter([r["turn_param_deg"] for r in rows], [r["turn_assign_deg"] for r in rows], color=c, s=25, label=lab)
+        for r in rows:
+            if r["iteration"] in (250, 500):
+                ax.annotate(str(r["iteration"]), (r["turn_param_deg"], r["turn_assign_deg"]), xytext=(3, 3), textcoords="offset points", fontsize=7, color=c)
+    ax.plot([0, 90], [0, 90], ":", color="k"); ax.set_xlabel("turning angle in parameter space (deg)"); ax.set_ylabel("turning angle in soft-assignment space (deg)")
+    ax.set_title("turning points: parameter vs assignment trajectories (per checkpoint)", fontsize=9); ax.legend(fontsize=7)
+    fig.suptitle("Optimisation trajectories replotted in soft clone-to-state assignment space (Hellinger embedding of J; colour = log iteration) against parameter-PCA trajectories", fontsize=10)
+    fig.savefig(FIG / "tvo19_soft_assignment_pca.png", dpi=100); plt.close(fig); print("wrote tvo19_soft_assignment_pca")
+
+
+def fig_sym_asym():
+    """Clone-symmetric vs asymmetric parameter components (orbit averaging over within-symbol permutations)."""
+    R, _ = _soft()
+    panels = (("sym_disp", "|z_sym - z_sym(0)|: clone-symmetric displacement"), ("asym_disp", "|z_asym - z_asym(0)|: asymmetric displacement"),
+              ("seg_asym_frac", "asymmetric fraction of each segment |dz_asym|^2 / |dz|^2"), ("turn_param_deg", "turning angle, full parameters (deg)"),
+              ("turn_sym_deg", "turning angle, symmetric component (deg)"), ("turn_asym_deg", "turning angle, asymmetric component (deg)"))
+    fig, axs = plt.subplots(2, 3, figsize=(19, 9), layout="constrained"); axs = axs.ravel()
+    for ax, (k, t) in zip(axs, panels):
+        for arm, lab, c in PERM_ARMS:
+            rows = [r for r in R["arms"][arm]["rows"] if r.get(k) is not None]; ax.plot([r["iteration"] for r in rows], [r[k] for r in rows], "-o", ms=3, color=c, label=lab)
+        ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.axvspan(100, 500, color="#fff3bf", zorder=0); ax.set_title(t, fontsize=9); ax.set_xlabel("iteration"); ax.legend(fontsize=7)
+    a0 = R["arms"]["nll"]["rows"][0]["asym_norm"]
+    fig.suptitle(f"Gauge-reduced logits split into clone-symmetric (orbit average over all within-symbol permutations) and asymmetric parts. "
+                 f"The common initialisation already has |z_asym| = {a0:.0f} with I(Z;S|X) ~ 0. Shaded: 100-500.", fontsize=10)
+    fig.savefig(FIG / "tvo20_symmetric_asymmetric.png", dpi=105); plt.close(fig); print("wrote tvo20_symmetric_asymmetric")
+
+
+def fig_differentiation_vs():
+    """Functional differentiation against parameter asymmetry, iteration, gradient interaction, physical TV, Hessian curvature."""
+    R, _ = _soft()
+    xs = (("asym_disp", "asymmetric parameter displacement from init", "linear"), ("iteration", "iteration", "symlog"), ("c", "gradient interaction c (history)", "linear"),
+          ("canonical_tv", "canonical physical TV", "linear"), ("lam_min", "most negative stored Hessian eigenvalue", "symlog"), ("seg_asym_frac", "asymmetric fraction of the segment ending here", "linear"))
+    fig, axs = plt.subplots(2, 3, figsize=(19, 10), layout="constrained"); axs = axs.ravel()
+    for ax, (k, t, sc) in zip(axs, xs):
+        for arm, lab, c in PERM_ARMS:
+            rows = [r for r in R["arms"][arm]["rows"] if r.get(k) is not None]
+            x = [r[k] for r in rows]; y = [r["I_norm"] for r in rows]
+            ax.plot(x, y, "-", color=c, lw=1, alpha=.6); ax.scatter(x, y, c=np.log10(np.array([r["iteration"] for r in rows]) + 1), cmap="viridis", s=26, edgecolor=c, lw=1, zorder=5, label=lab)
+            for r in rows:
+                if r["iteration"] in (100, 250, 500, 1000):
+                    ax.annotate(str(r["iteration"]), (r[k], r["I_norm"]), xytext=(3, 3), textcoords="offset points", fontsize=6.5, color=c)
+        ax.set_xscale(sc, **({"linthresh": 10} if sc == "symlog" and k == "iteration" else {"linthresh": 1e-5} if sc == "symlog" else {})); ax.set_xlabel(t); ax.set_ylabel("I(Z;S|X) / H(S|X)")
+        if k == "c":
+            ax.set_xlim(-2.5, 3.1)
+        ax.legend(fontsize=7)
+    fig.suptitle("Functional clone differentiation vs parameter asymmetry, time, gradient interaction, physical TV and stored Hessian curvature "
+                 "(marker fill = log iteration; Hessian: NLL arm H_NLL, EMA arm H_JEPA, none for oracle)", fontsize=10)
+    fig.savefig(FIG / "tvo21_differentiation_vs.png", dpi=100); plt.close(fig); print("wrote tvo21_differentiation_vs")
+
+
 def fig_pair(a="perp", b="full", seed=0):
     """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
     physical TV; both trajectories overlaid; explained variance and off-plane distance."""
@@ -604,6 +710,8 @@ if __name__ == "__main__":
         fig_training(E, arms=("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo1_training",
                      title="ORACLE teacher (fixed exact ground-truth transitions, fixed clone correspondence): trajectories and gradient interaction. NLL baseline reused. Seed 0 thick, seeds 1-2 thin.")
         fig_vs_ema(E)
+        if (O / "soft_assign" / "soft.json").exists():
+            fig_soft_tracking(); fig_soft_pca(); fig_sym_asym(); fig_differentiation_vs()
         if (O / "clone_perm" / "perm_ofull.json").exists():
             fig_perm_tracking(); fig_perm_geometry(); fig_perm_paths(); fig_perm_planes()
         if (O / "objective_plane" / "objective_plane_it5000.npz").exists():
