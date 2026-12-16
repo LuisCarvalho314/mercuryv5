@@ -81,7 +81,7 @@ def fig_visibility(D):
             ax.set_yscale("log"); shade(ax); ax.set_title(f"{r.upper()} run: {ttl}", fontsize=7.5)
         axs[row, 0].legend()
     fig.suptitle("What each learning signal changes, per unit parameter change (all checkpoints, exact JVPs)", fontsize=10)
-    save(fig, "j1_visibility")
+    save(fig, "s1_visibility_all_directions")
 
 
 # ------------------------------------------------------------------ j2 alignment in different metrics
@@ -101,7 +101,7 @@ def fig_alignment(D):
             ax.axhline(0, color=INK2, lw=.6); ax.set_ylim(-1.05, 1.05); shade(ax); ax.set_title(f"{r.upper()} run: cosine in {lab}")
         axs[row, 0].legend()
     fig.suptitle("Alignment of learning signals depends on the metric: parameters, observations, latents, transitions, physical dynamics", fontsize=10)
-    save(fig, "j2_alignment")
+    save(fig, "s2_alignment_by_metric")
 
 
 # ------------------------------------------------------------------ j3 effect on the physical dynamics
@@ -125,7 +125,7 @@ def fig_dynamics(D):
     axs[2].set_yscale("log"); axs[2].set_title("physical-dynamics change per unit observation change (|J_dyn v|^2 / v'F_obs v)")
     for ax in axs:
         shade(ax); ax.legend(fontsize=5.5)
-    save(fig, "j3_dynamics")
+    save(fig, "s3_dynamics_per_observation_change")
 
 
 # ------------------------------------------------------------------ j4 first order vs actual
@@ -144,13 +144,161 @@ def fig_first_order(D):
             ax.set_yscale("symlog", linthresh=1e-6)
     axs[0].legend()
     fig.suptitle("Actual change between consecutive checkpoints vs the local (JVP) prediction: KLs use 1/2 v'Fv, TV and NLL use the gradient", fontsize=10)
-    save(fig, "j4_first_order_vs_actual")
+    save(fig, "s4_first_order_vs_actual")
+
+
+# ================================================================== main figures
+OBJ = {"g_nll": ("NLL", "#257de0"), "g_lat": ("latent", "#00b894"), "g_jepa": ("JEPA = NLL + latent", "#191919")}
+RLS = {"nll": ("-", "NLL-trained run"), "jepa": ("--", "JEPA-trained run")}
+
+
+def arr(rows, f):
+    return np.array([f(x) for x in rows])
+
+
+def idx(x, n):
+    return x["names"].index(n)
+
+
+def ratio(x, num, den, n):
+    i = idx(x, n); return x["grams"][num][i][i] / x["grams"][den][i][i]
+
+
+def improvement_unit(x, n):
+    """Physical improvement rate (decrease of soft TV) per unit parameter change along -g (gradients) or v (updates)."""
+    sgn = SIG[n][2]; return -sgn * x["dsoftTV"][idx(x, n)] * -1 if sgn == -1 else -x["dsoftTV"][idx(x, n)]
+
+
+def improvement_scaled(x, n):
+    """Same, multiplied by the gradient norm: first-order TV decrease of a unit-learning-rate gradient step."""
+    return improvement_unit(x, n) * x["norms"][idx(x, n)]
+
+
+def references(ax_n, ax_t, D):
+    Gc = {r: json.loads((LAND / "evolution/guidance" / f"checkpoints_{r}.json").read_text()) for r in D}
+    Pc = {r: json.loads((LAND / "evolution/guidance/projection" / f"checkpoints_{r}.json").read_text()) for r in D}
+    for r in D:
+        ls, lab = RLS[r]
+        ax_n.plot([g["iteration"] for g in Gc[r]], [g["values"]["nll"] for g in Gc[r]], ls, color=INK, lw=1.3, label=lab)
+        ax_t.plot([x["iteration"] for x in D[r]], [x["softTV"] for x in D[r]], ls, color="#d63384", lw=1.3, label=f"{lab}: soft TV")
+        ax_t.plot([c["iteration"] for c in Pc[r]], [c["evaluation"]["canonical_tv"] for c in Pc[r]], ls, color="#f47230", lw=1.1, label=f"{lab}: canonical TV")
+    ax_n.set_title("reference: training observation NLL (nats/step)", fontsize=8); ax_t.set_title("reference: physical TV (lower = better)", fontsize=8)
+    for ax in (ax_n, ax_t):
+        shade(ax); ax.legend(fontsize=6)
+
+
+def layout(ncols, title):
+    fig = plt.figure(figsize=(5.2 * ncols, 8.6), layout="constrained")
+    gs = fig.add_gridspec(2, ncols, height_ratios=[2.1, 1])
+    top = [fig.add_subplot(gs[0, i]) for i in range(ncols)]
+    bot = [fig.add_subplot(gs[1, i]) for i in range(ncols)]
+    fig.suptitle(title, fontsize=10.5); return fig, top, bot
+
+
+def fig_main1(D):
+    fig, top, bot = layout(3, "S5 | Sensitivity (time series): how visible are the NLL and latent gradients to observations and to latent predictions?")
+    for r in D:
+        ls, lab = RLS[r]
+        for n in ("g_nll", "g_lat"):
+            nm, col = OBJ[n]
+            top[0].plot([x["iteration"] for x in D[r]], arr(D[r], lambda x: ratio(x, "obs", "T", n)), ls, color=col, lw=1.6, label=f"{nm} gradient, {lab}")
+            top[1].plot([x["iteration"] for x in D[r]], arr(D[r], lambda x: ratio(x, "alpha", "T", n)), ls, color=col, lw=1.6, label=f"{nm} gradient, {lab}")
+            top[2].plot([x["iteration"] for x in D[r]], arr(D[r], lambda x: ratio(x, "obs", "pi", n)), ls, color=col, lw=1.6, label=f"{nm} gradient, {lab}")
+    top[0].set_title("observation visibility  v'F_obs v / v'F_T v\n(observation-prediction change per unit change of the visited transition rows)")
+    top[1].set_title("latent visibility  v'F_alpha v / v'F_T v\n(filtered-latent change per unit transition change)")
+    top[2].set_title("share of predictive-latent change visible in observations\nv'F_obs v / v'F_pi v (1 = fully visible)")
+    for ax in top:
+        ax.set_yscale("log"); shade(ax)
+    top[0].legend(fontsize=6.5)
+    references(bot[0], bot[1], D)
+    bot[2].axis("off")
+    bot[2].text(0, .95, "Sensitivity, not improvement: these ratios say how much a step along the\ngradient changes observation or latent predictions, not whether the change\nbrings the model closer to the true dynamics (figure 2).\n\nThe latent gradient of the NLL run is a diagnostic: the NLL run never trains on it.\nShaded: 150-500 divergence window.", va="top", fontsize=7.5, color=INK2)
+    save(fig, "s5_visibility_timeseries")
+
+
+def fig_main2(D):
+    fig, top, bot = layout(3, "S6 | Improvement (time series): does a step along each gradient bring the model closer to the true physical dynamics?")
+    for r in D:
+        ls, lab = RLS[r]; its = [x["iteration"] for x in D[r]]
+        for n in ("g_nll", "g_lat", "g_jepa"):
+            nm, col = OBJ[n]
+            top[0].plot(its, arr(D[r], lambda x: improvement_unit(x, n)), ls, color=col, lw=1.5, label=f"{nm}, {lab}")
+            top[1].plot(its, arr(D[r], lambda x: improvement_scaled(x, n)), ls, color=col, lw=1.5, label=f"{nm}, {lab}")
+        top[2].plot(its, arr(D[r], lambda x: improvement_unit(x, "adam") * x["norms"][idx(x, "adam")]), ls, color="#f47230", lw=1.5, label=f"Adam update (predicted), {lab}")
+        rows = [x for x in D[r] if "step_actual" in x]
+        top[2].plot([x["iteration"] for x in rows], [-x["step_actual"]["dTV_actual"] for x in rows], ls, color="#8e44ad", lw=1.2, marker="o", ms=2, label=f"actual step (measured), {lab}")
+    top[0].set_title("per unit parameter change: -d(soft TV) along the unit direction -g\n(direction quality, independent of gradient size)")
+    top[1].set_title("at gradient scale: -d(soft TV) for the step -g (unit learning rate)\n(JEPA curve = NLL curve + latent curve exactly)")
+    top[2].set_title("what the optimiser actually applies: Adam update (first order)\nand measured TV decrease between checkpoints")
+    for ax in top:
+        ax.set_yscale("symlog", linthresh=1e-7 if ax is not top[0] else 1e-5); ax.axhline(0, color=INK2, lw=.7); shade(ax)
+        ax.text(.01, .98, "above 0: TV decreases (improves)", transform=ax.transAxes, va="top", fontsize=6.5, color=INK2)
+    top[0].legend(fontsize=6); top[2].legend(fontsize=6)
+    references(bot[0], bot[1], D); bot[2].axis("off")
+    bot[2].text(0, .95, "Improvement = first-order decrease of the soft-projected physical TV\n(alignment recomputed with the model; validated against the established evaluator).", va="top", fontsize=7.5, color=INK2)
+    save(fig, "s6_tv_improvement_timeseries")
+
+
+def fig_main3(D):
+    fig, top, bot = layout(3, "S7 | Competition (time series): when do the NLL and latent gradients start to cancel?")
+    for r in D:
+        ls, lab = RLS[r]; its = [x["iteration"] for x in D[r]]
+        top[0].plot(its, arr(D[r], lambda x: x["euclid"][idx(x, "g_nll")][idx(x, "g_lat")]), ls, color="#d63384", lw=1.6, label=lab)
+        top[1].plot(its, arr(D[r], lambda x: x["norms"][idx(x, "g_lat")] / x["norms"][idx(x, "g_nll")]), ls, color="#00b894", lw=1.6, label=f"|g_latent| / |g_NLL|, {lab}")
+        top[2].plot(its, arr(D[r], lambda x: x["norms"][idx(x, "g_jepa")] / (x["norms"][idx(x, "g_nll")] + x["norms"][idx(x, "g_lat")])), ls, color=INK, lw=1.6,
+                    label=f"|g_JEPA| / (|g_NLL| + |g_latent|), {lab}")
+        top[2].plot(its, arr(D[r], lambda x: x["norms"][idx(x, "g_nll")]), ls, color="#257de0", lw=1.1, label=f"|g_NLL|, {lab}")
+    top[0].set_title("cosine(NLL gradient, latent gradient) in parameter space"); top[0].set_ylim(-1.05, 1.05); top[0].axhline(0, color=INK2, lw=.6)
+    top[0].axhline(-1, color=INK2, lw=.6, ls=":")
+    top[1].set_title("gradient magnitude ratio"); top[1].set_yscale("log"); top[1].axhline(1, color=INK2, lw=.6, ls=":")
+    top[2].set_title("cancellation index (1 = no cancellation, 0 = complete)\nand NLL-gradient magnitude"); top[2].set_yscale("log")
+    for ax in top:
+        shade(ax); ax.legend(fontsize=6)
+    jr = D.get("jepa")
+    if jr:
+        t9 = next((x["iteration"] for x in jr if x["euclid"][idx(x, "g_nll")][idx(x, "g_lat")] < -0.9), None)
+        for ax in top:
+            ax.axvline(t9, color="#d63384", lw=.8, ls="--")
+        top[0].annotate(f"JEPA run: cos < -0.9 from {t9}", (t9, -0.9), xytext=(-150, 20), textcoords="offset points", fontsize=7, arrowprops=dict(arrowstyle="->", lw=.6))
+    references(bot[0], bot[1], D); bot[2].axis("off")
+    bot[2].text(0, .95, "At any stationary point of NLL + latent, g_latent = -g_NLL: cosine -1 and ratio 1 are\nthe signature of convergence of the sum, not by themselves a mechanism.\nIt is genuine cancellation when |g_JEPA| << |g_NLL| while |g_NLL| stays large.", va="top", fontsize=7.5, color=INK2)
+    save(fig, "s7_competition_timeseries")
+
+
+def fig_main4(D):
+    from matplotlib.colors import SymLogNorm
+    fig, axs = plt.subplots(2, 2, figsize=(14, 12), layout="constrained")
+    cases = [("step_next", "actual step between checkpoints"), (None, "gradient of the training objective")]
+    allv = [improvement_unit(x, n) for r in D for x in D[r] for n in ("step_next", "g_nll", "g_jepa") if n in x["names"]]
+    lim = np.nanmax(np.abs(allv)); norm = SymLogNorm(linthresh=1e-5, vmin=-lim, vmax=lim)
+    for row, r in enumerate(("nll", "jepa")):
+        if r not in D:
+            continue
+        for col, (n0, ttl) in enumerate(cases):
+            ax = axs[row, col]; n = n0 or ("g_nll" if r == "nll" else "g_jepa")
+            rows = [x for x in D[r] if n in x["names"]]
+            X = arr(rows, lambda x: ratio(x, "obs", "T", n)); Y = arr(rows, lambda x: ratio(x, "alpha", "T", n)); C = arr(rows, lambda x: improvement_unit(x, n))
+            ax.plot(X, Y, RLS[r][0], color=INK2, lw=.8, zorder=1)
+            sc = ax.scatter(X, Y, c=C, cmap="RdBu", norm=norm, s=46, edgecolor=INK, linewidth=.4, zorder=2)
+            for x_, y_, x in zip(X, Y, rows):
+                if x["iteration"] in (0, 100, 250, 500, 1000, 2000, 3000, 4750, 5000):
+                    ax.annotate(str(x["iteration"]), (x_, y_), xytext=(4, 3), textcoords="offset points", fontsize=7)
+            ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlabel("observation visibility  v'F_obs v / v'F_T v"); ax.set_ylabel("latent visibility  v'F_alpha v / v'F_T v")
+            lo = min(X.min(), Y.min()); hi = max(X.max(), Y.max()); ax.plot([lo, hi], [lo, hi], ":", color=INK2, lw=.6)
+            ax.set_title(f"{RLS[r][1]}: {ttl}" + (f" ({OBJ[n][0]})" if n0 is None else ""))
+    cb = fig.colorbar(sc, ax=axs, shrink=.6); cb.set_label("physical improvement rate: -d(soft TV) per unit step (blue = closer to true dynamics)")
+    fig.suptitle("4 | Phase space of the update direction: observation visibility vs latent visibility, coloured by physical improvement", fontsize=10.5)
+    save(fig, "f4_phase_space")
+
+
+def main_figs(D):
+    fig_main1(D); fig_main2(D); fig_main3(D)  # fig_main4 superseded by landscape_jacobian_phase.p1
 
 
 def main():
     D = load()
     if D:
-        fig_visibility(D); fig_alignment(D); fig_dynamics(D); fig_first_order(D)
+        main_figs(D); fig_visibility(D); fig_alignment(D); fig_dynamics(D); fig_first_order(D)
 
 
 if __name__ == "__main__":

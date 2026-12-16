@@ -276,3 +276,83 @@ minimum and ~35 of the canonical GT-NLL minimum; early and mid teachers' minima 
 -> 1.32 -> 0.95. Observation NLL barely separates the runs (0.05 vs 0.065 nats/step at 5000) while the ground-truth NLL
 separates them by 0.3 (soft) to 3 (canonical) nats; projections understate canonical GT NLL in 150-1000 and the
 actual JEPA student keeps improving after its projection plateaus.
+
+## 9. Jacobians of the CSCG predictions and the competition between NLL and latent learning signals
+
+Code: `scripts/jax_jacobian.py` (`--stage direct --run {nll,jepa}`: all 28 checkpoints per run, one linearisation
+each, about 4 s per checkpoint; `--stage fisher --tag ...`: dense eigenspaces for one checkpoint). Figures:
+`scripts/analysis/landscape_jacobian_phase.py` (primary, P1-P4, with GIFs) and
+`scripts/analysis/landscape_jacobian_report.py` (supplementary S1-S7, time series), written to
+`results/.../figures/jacobian/`.
+
+**Quantities.** All are per unit direction v in gauge-reduced logits.
+- Observation visibility: v'F_obs v (F_obs is the Fisher of the predictive observation distributions along the
+  sequence).
+- Latent visibility: v'F_alpha v (filtered posterior, which is the student side of the JEPA loss); predictive latent:
+  F_pi.
+- Transition change: v'F_T v (occupancy-weighted Fisher of the transition rows).
+- Physical improvement: the first-order decrease of soft-projected TV.
+- Curvature: H = F + R, where H is the stored Hessian Rayleigh quotient and R = H - F is the nonlinear residual.
+
+Visibility ratios are **sensitivities**: they say how much a direction changes predictions. Whether a direction
+improves the model is a separate question, measured by soft-TV improvement (P3).
+
+**Validation.**
+- JVPs match finite differences to 5e-9 (sequence) and 4e-9 (frozen-state instantaneous).
+- Gradients obtained by transposing the linearisation match the objectives' autodiff to 3e-16.
+- Cosines and magnitude ratios match the independent training-time diagnostics to 4e-16.
+- Dense F_obs and F_pi match second-order KL expansions with ratios 0.99997-1.00000.
+- F_obs <= F_pi along every direction, as the data-processing inequality requires for p = E'pi.
+
+**Findings.**
+1. **Sensitivity (P1).** Early on (before ~150) the NLL gradient and the actual updates are fully
+   observation-visible and barely move the filtered latent (latent/transition ratio about 1e-3).
+   - The latent gradient's effect on the predictive latent is only about 8% visible in observations, and its effect is
+     mostly delayed: frozen-state visibility is about 0.2 of the sequence value.
+   - Between 150 and 500 both runs' updates move up-left: the steps change latents about as much as transition rows,
+     and become largely observation-invisible.
+   - This is a property of the linearisation at each checkpoint, not a claim that the latent objective causes it: the
+     NLL run makes the same move.
+2. **Competition (P2).** In the JEPA run cos(g_NLL, g_lat) falls gradually, from about -0.2 at 1050 to -0.97 at
+   2000 and -1.000 at 5000, with |g_lat|/|g_NLL| -> 1.00. The 10-iteration training log shows a smooth drift, not an
+   abrupt transition.
+   - **The cancellation is genuine.** |g_NLL| stays at 1.6-1.9e-3 to the end, about 40x the NLL run's final NLL
+     gradient (4e-5), while |g_JEPA| / (|g_NLL| + |g_lat|) falls to 0.012.
+   - So the JEPA run converges to a stationary point of the sum at which both objectives are still individually far
+     from stationary.
+   - The anti-alignment survives Adam preconditioning (same-state update cosine -0.98 at 4990).
+   - In the NLL run the two gradients stay roughly orthogonal (|cos| < 0.45) and the ratio grows to about 270: the NLL
+     run converges on its own objective.
+3. **Does the latent objective counteract physically detrimental NLL updates? (P3)** Only in part, and only late.
+   - From 2250 to 5000 the raw NLL gradient would *increase* soft TV (-1.9e-6 to -6.5e-6 improvement at gradient
+     scale). The latent gradient offsets it almost exactly (sum 1e-9 to 3e-7).
+   - Between 1250 and 2000 the roles are reversed: the NLL gradient improves TV (+1.3e-6 to +6.6e-6) and the latent
+     gradient partly opposes it (-0.8e-6 to -3.1e-6).
+   - In the cancellation phase the net first-order effect is zero. Soft TV does not keep improving: 0.4206 at 2250,
+     0.4185 at 5000. Held-out NLL rises slightly, from 0.088 to 0.095 bits/step. Canonical TV improves only from
+     0.239 to 0.212.
+   - The JEPA run's physical advantage over the NLL run (soft TV 0.43 vs 0.56 at 2000) was gained mainly between 500
+     and 1500, before cancellation set in.
+   - The supported reading: late JEPA training sits at an equilibrium. At that equilibrium the latent term prevents a
+     local NLL-driven drift away from the true dynamics, but it does not drive further physical improvement.
+   - Caveats: these are first-order statements about raw gradients; Adam's applied update is not the sum of separately
+     preconditioned parts; soft TV is one physical metric.
+   - In the NLL run the latent gradient, used only as a diagnostic, would improve TV by about 2e-5 per unit learning
+     rate late in training, about 1000x the NLL gradient's effect there.
+4. **Curvature (P4).**
+   - Along the most negative H_NLL eigendirections the residual R_obs outweighs F_obs throughout. The negative curvature
+     is nonlinear-residual curvature, as it must be, since F >= 0.
+   - The actual steps lie close to the zero-total-curvature line on both the observation and the latent side, which
+     means the optimiser moves along directions of nearly cancelling Fisher and residual curvature.
+   - The latent-side residual changes sign along the latent gradient around 500-2000, so total curvature there exceeds
+     the Fisher term.
+   - The dense spectra for JEPA at 500 (running) will say whether these directions coincide with the null space of
+     F_obs; the other five dense checkpoints have not been launched.
+
+**Not claimed.**
+- None of the regime changes seen in the phase diagrams has been shown to be a bifurcation. They are trajectories of
+  local linearisations at checkpoints spaced 10-500 iterations apart.
+- The star in P2, the line x + y = 0 in P3 and the line H = 0 in P4 are theoretical loci, not attractors inferred from
+  the data.
+- Larger latent visibility is not evidence of better representations: the NLL run reaches similar visibility with
+  worse physical TV.
