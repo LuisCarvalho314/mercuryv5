@@ -33,7 +33,7 @@ import jax_landscape_projection as lp_  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "results/diagnostics/transverse_intervention_l23"
-ARMS = ("nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "symc")
+ARMS = ("nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "symc", "ofull", "operp", "oiperp", "osym", "olat")
 
 
 def run_dir(arm, seed):

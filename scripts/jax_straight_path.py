@@ -9,6 +9,8 @@ Per arm (seed 0 for the evaluations; tortuosity for every seed):
   length    lower bound: sum of checkpoint chords |z_{k+1} - z_k| (also at half sampling density, to show convergence);
             upper bound: sum over every step of the raw Adam update norm (history.jsonl; W-space, >= gauge-reduced norm)
   tortuosity tau = path length / |z_F - z_0| (lower and upper bound)
+  okl       oracle-conditioned latent KL (scripts/jax_oracle_teacher.py) on the line and checkpoints, with the
+            trajectory's single within-symbol alignment (oracle_align.json); added to existing rows if missing
 Output: results/diagnostics/transverse_intervention_l23/straight_path.json
 """
 from __future__ import annotations
@@ -29,12 +31,23 @@ import jax_landscape_projection as lp_  # noqa: E402
 import jax_transverse_eval as te  # noqa: E402
 
 
+def okl_add(row, d, Or, sigma, Q):
+    jax, jnp = Or.jax, Or.jnp; lqp = jnp.asarray(Or.target(np.asarray(sigma)))
+    F = jax.jit(jax.vmap(lambda W: Or.latent(jax.nn.log_softmax(W, -1), lqp)))
+    Z = np.stack([np.load(d / f"iteration={it}.npz")["W"].ravel() @ Q for it in row["its"]])
+    Wl = np.stack([(Q @ (Z[0] + t * (Z[-1] - Z[0]))).reshape(4, 40, 40) for t in row["s"]]); Wc = np.stack([(Q @ z).reshape(4, 40, 40) for z in Z])
+    ev = lambda Ws: np.concatenate([np.asarray(F(jnp.asarray(Ws[i:i + 16]))) for i in range(0, len(Ws), 16)]).tolist()   # noqa: E731
+    row["line"]["okl"], row["ckpt"]["okl"] = ev(Wl), ev(Wc)
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--arms", nargs="+", default=["nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat"])
+    p.add_argument("--arms", nargs="+", default=["nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "ofull", "operp", "oiperp", "osym", "olat"])
     p.add_argument("--n", type=int, default=41); a = p.parse_args()
     jax = jl.jd.setup(); import jax.numpy as jnp
     Q = jg.Qmat(); Pj = lp_.Proj(); t0 = time.perf_counter()
+    import jax_oracle_teacher as jo
+    AL = json.loads((te.OUT / "oracle_align.json").read_text()) if (te.OUT / "oracle_align.json").exists() else {}
     out = json.loads((te.OUT / "straight_path.json").read_text()) if (te.OUT / "straight_path.json").exists() else {}
     for seed in (0, 1, 2):
         P = dict(np.load(jl.MECH / "problems" / f"nll_seed={seed}.npz")); nll, latent, smooth = jh.objectives(P)
@@ -53,8 +66,11 @@ def main():
             V = np.concatenate([np.asarray(F(jnp.asarray(Ws[i:i + 16]))) for i in range(0, len(Ws), 16)])
             return dict(nll=V[:, 0].tolist(), C=V[:, 1].tolist(), soft_tv=V[:, 2].tolist(), eff_clones=V[:, 3].tolist(), H_filter=V[:, 4].tolist(),
                         canonical_tv=[can(W) for W in Ws])
+        Or = jo.Oracle(seed) if seed == 0 else None
         for arm in a.arms:
             d = te.run_dir(arm, seed); key = f"{arm}|{seed}"
+            if seed == 0 and key in out and "okl" not in out[key]["line"] and key in AL:
+                okl_add(out[key], d, Or, AL[key]["sigma"], Q); (te.OUT / "straight_path.json").write_text(json.dumps(out)); print(key, "okl added", flush=True)
             if not (d / "done.json").exists() or key in out:
                 continue
             its = te.its_of(d); Z = np.stack([np.load(d / f"iteration={it}.npz")["W"].ravel() @ Q for it in its])
@@ -71,6 +87,8 @@ def main():
                 s = np.linspace(0, 1, a.n); Wl = np.stack([(Q @ (Z[0] + t * c)).reshape(4, 40, 40) for t in s])
                 Wc = np.stack([(Q @ z).reshape(4, 40, 40) for z in Z])
                 row.update(s=s.tolist(), line=evaluate(Wl), ckpt=evaluate(Wc))
+                if key in AL:
+                    okl_add(row, d, Or, AL[key]["sigma"], Q)
             out[key] = row; (te.OUT / "straight_path.json").write_text(json.dumps(out))
             print(key, f"chord {cn:.1f} L {seg.sum():.1f} (half {seg_half.sum():.1f}, steps<= {upper if upper is None else round(upper, 1)}) tau {seg.sum() / cn:.2f}"
                   f" max excursion {max(exc):.1f} at it {its[int(np.argmax(exc))]}", f"{time.perf_counter() - t0:.0f}s", flush=True)

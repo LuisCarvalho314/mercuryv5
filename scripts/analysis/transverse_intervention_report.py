@@ -28,7 +28,11 @@ ARM = {"nll": ("NLL: n", "#257de0", "-"), "full": ("full JEPA: n + l", "#191919"
        "rand": ("control: n + |l_perp| x random orthogonal", "#999999", "-"), "rand2nll": ("control until 500, then NLL", "#999999", "--"),
        "iperp": ("inverse transverse: l + n_perp", "#c2255c", "-"), "ipar": ("inverse parallel: l + n_par", "#1098ad", "-"),
        "lat": ("latent only: l", "#f08c00", ":"),
-       "sym": ("symmetric: n_perp + l_perp", "#5f3dc4", "-"), "symc": ("conflict-only symmetric", "#5f3dc4", "--")}
+       "sym": ("symmetric: n_perp + l_perp", "#5f3dc4", "-"), "symc": ("conflict-only symmetric", "#5f3dc4", "--"),
+       "ofull": ("ORACLE full: n + l", "#191919", "-"), "operp": ("ORACLE transverse: n + l_perp", "#e8590c", "-"),
+       "oiperp": ("ORACLE inverse transverse: l + n_perp", "#c2255c", "-"), "osym": ("ORACLE symmetric: n_perp + l_perp", "#5f3dc4", "-"),
+       "olat": ("ORACLE latent only: l", "#f08c00", "-")}
+PAIRS = (("full", "ofull"), ("perp", "operp"), ("iperp", "oiperp"), ("sym", "osym"), ("lat", "olat"))
 
 
 def hist(arm, seed):
@@ -121,9 +125,39 @@ def table(E):
         for seed in (0, 1, 2):
             rows = {r["iteration"]: r for r in E.get(f"{arm}|{seed}", [])}
             if rows:
-                out[f"{arm}|{seed}"] = {it: {k: round(rows[it][k], 4) for k in ("nll", "canonical_tv", "soft_tv", "self_kl", "nll_tv_cos")} for it in keys if it in rows}
+                out[f"{arm}|{seed}"] = {it: {k: round(rows[it][k], 4) for k in ("nll", "canonical_tv", "soft_tv", "self_kl", "nll_tv_cos", "okl") if k in rows[it]} for it in keys if it in rows}
     (O / "summary.json").write_text(json.dumps(out, indent=1)); return out
 
+
+
+def fig_vs_ema(E):
+    """Oracle vs EMA teacher, arm by arm (rows), per quantity (columns): EMA dashed, oracle solid, NLL baseline dotted.
+    Seed 0 thick, seeds 1-2 thin. okl: oracle-conditioned latent KL with one alignment per trajectory."""
+    cols = (("nll", "observation NLL", True), ("canonical_tv", "canonical TV", False), ("soft_tv", "soft TV", False),
+            ("self_kl", "intrinsic consistency C", False), ("okl", "oracle-conditioned latent KL", True))
+    fig, axs = plt.subplots(len(PAIRS), len(cols), figsize=(4.4 * len(cols), 3.3 * len(PAIRS)), layout="constrained", sharex=True)
+    for r, (ema, ora) in enumerate(PAIRS):
+        for j, (k, t, log) in enumerate(cols):
+            ax = axs[r, j]
+            for arm, style, base in (("nll", ":", True), (ema, "--", False), (ora, "-", False)):
+                lab, c, _ = ARM[arm]
+                for seed in (0, 1, 2):
+                    rows = E.get(f"{arm}|{seed}")
+                    if not rows or k not in rows[0]:
+                        continue
+                    ax.plot([x["iteration"] for x in rows], [x[k] for x in rows], style, color=c, lw=1.8 if seed == 0 else .7,
+                            alpha=1 if seed == 0 else .6, label=(("NLL" if base else ("EMA " if arm == ema else "") + lab) if seed == 0 else None))
+            ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000)
+            if log:
+                ax.set_yscale("log")
+            if r == 0:
+                ax.set_title(t, fontsize=10)
+            if j == 0:
+                ax.legend(fontsize=6.5)
+            if r == len(PAIRS) - 1:
+                ax.set_xlabel("iteration")
+    fig.suptitle("Fixed oracle teacher (solid) vs EMA teacher (dashed), same arm per row; NLL baseline dotted. Seed 0 thick, seeds 1-2 thin.", fontsize=10)
+    fig.savefig(FIG / "tvo2_oracle_vs_ema.png", dpi=100); plt.close(fig); print("wrote tvo2_oracle_vs_ema")
 
 
 def fig_pair(a="perp", b="full", seed=0):
@@ -161,13 +195,15 @@ def fig_pair(a="perp", b="full", seed=0):
     fig.savefig(FIG / f"tvi3_pair_{a}_{b}_s{seed}.png", dpi=110); plt.close(fig); print("wrote", f"tvi3_pair_{a}_{b}_s{seed}")
 
 
-def fig_own(arms, seed=0, name="tvi4_own_pca"):
+def fig_own(arms, seed=0, name="tvi4_own_pca", okl=False):
     """Independent PCA per arm (scripts/jax_pair_pca.py --arms <arm>): each row is fitted on that arm's own trajectory only.
     Columns: observation NLL, intrinsic consistency C, physical TV (exact surfaces, own plane); contour levels shared across
     arms per quantity so colours are comparable; planes themselves are NOT comparable across rows."""
     from matplotlib.colors import BoundaryNorm
     Ds = {a: np.load(O / f"pca_{a}_s{seed}.npz") for a in arms if (O / f"pca_{a}_s{seed}.npz").exists()}
     keys = (("nll", "observation NLL", "magma_r", True), ("C", "intrinsic consistency C", "magma_r", True), ("tv", "physical TV (soft)", "viridis", False))
+    if okl and all("okl" in D.files for D in Ds.values()):
+        keys = keys[:1] + (("okl", "oracle-conditioned latent KL", "magma_r", True),) + keys[1:]
     if all("can" in D.files for D in Ds.values()):
         keys += (("can", "physical TV (canonical; stepwise, no descent field)", "viridis", False),)
     lev = {}
@@ -204,7 +240,7 @@ def fig_own(arms, seed=0, name="tvi4_own_pca"):
     fig.savefig(FIG / f"{name}.png", dpi=95); plt.close(fig); print("wrote", name)
 
 
-def fig_straight(arms=("nll", "full", "perp", "par", "perp2nll")):
+def fig_straight(arms=("nll", "full", "perp", "par", "perp2nll"), name="tvi5_straight", okl=False):
     """Straight interpolation theta_0 -> theta_F vs the realised trajectory (scripts/jax_straight_path.py; full-dimensional
     exact values). Left: against distance travelled from theta_0 (realised: cumulative checkpoint path, a lower bound;
     line: s |theta_F - theta_0|). Right: against observation NLL (matched-NLL view: at equal fit, how committed / how
@@ -212,7 +248,9 @@ def fig_straight(arms=("nll", "full", "perp", "par", "perp2nll")):
     R = json.loads((O / "straight_path.json").read_text())
     rows = (("nll", "observation NLL", True), ("C", "intrinsic consistency C", False), ("canonical_tv", "canonical TV", False),
             ("soft_tv", "soft TV", False), ("eff_clones", "effective clones", False))
-    fig, axs = plt.subplots(len(rows), 2, figsize=(14, 17), layout="constrained")
+    if okl:
+        rows = rows[:1] + (("okl", "oracle-conditioned latent KL", True),) + rows[1:]
+    fig, axs = plt.subplots(len(rows), 2, figsize=(14, 3.4 * len(rows)), layout="constrained")
     for arm in arms:
         r = R.get(f"{arm}|0")
         if not r:
@@ -234,10 +272,10 @@ def fig_straight(arms=("nll", "full", "perp", "par", "perp2nll")):
     for ax in axs[1:, 0]:
         ax.set_xlabel("distance from theta_0")
     fig.suptitle("Is the curved trajectory imposed by the landscape? Realised path vs straight interpolation between the same endpoints (seed 0, full-dimensional)", fontsize=10)
-    fig.savefig(FIG / "tvi5_straight.png", dpi=105); plt.close(fig); print("wrote tvi5_straight")
+    fig.savefig(FIG / f"{name}.png", dpi=105); plt.close(fig); print("wrote", name)
 
 
-def fig_arc(arms=("nll", "full", "perp", "par", "perp2nll", "rand2nll", "iperp", "ipar", "lat")):
+def fig_arc(arms=("nll", "full", "perp", "par", "perp2nll", "rand2nll", "iperp", "ipar", "lat"), name="tvi6_arc", tau_arms=None):
     """Full-dimensional arc: excursion orthogonal to the chord vs progress along it, and tortuosity bounds for every arm and seed."""
     R = json.loads((O / "straight_path.json").read_text())
     fig, axs = plt.subplots(1, 3, figsize=(20, 6), layout="constrained")
@@ -258,7 +296,7 @@ def fig_arc(arms=("nll", "full", "perp", "par", "perp2nll", "rand2nll", "iperp",
     for arm in ARM:
         for seed in (0, 1, 2):
             r = R.get(f"{arm}|{seed}")
-            if not r or arm == "rand":
+            if not r or arm == "rand" or (tau_arms and arm not in tau_arms):
                 continue
             lab, c, _ = ARM[arm]
             axs[2].plot([x, x], [r["tau_lower"], r["tau_upper"] or r["tau_lower"]], "-", color=c, lw=5, alpha=.5, solid_capstyle="butt")
@@ -271,7 +309,7 @@ def fig_arc(arms=("nll", "full", "perp", "par", "perp2nll", "rand2nll", "iperp",
     rr = R.get("rand|0")
     if rr:
         axs[2].text(.02, .98, f"random control (not shown): tau {rr['tau_lower']:.2f}, chord {rr['chord']:.0f}: a near-straight runaway", transform=axs[2].transAxes, va="top", fontsize=7)
-    fig.savefig(FIG / "tvi6_arc.png", dpi=110); plt.close(fig); print("wrote tvi6_arc")
+    fig.savefig(FIG / f"{name}.png", dpi=110); plt.close(fig); print("wrote", name)
 
 
 if __name__ == "__main__":
@@ -286,4 +324,17 @@ if __name__ == "__main__":
     if new:
         fig_own(["nll", "full", "perp"] + new, name="tvi9_own_pca_inverse_symmetric")
     for k, v in T.items():
-        print(k, " | ".join(f"{it}: nll {r['nll']:.3f} can {r['canonical_tv']:.3f} soft {r['soft_tv']:.3f} C {r['self_kl']:.3f} p {r['nll_tv_cos']:+.2f}" for it, r in v.items()))
+        print(k, " | ".join(f"{it}: nll {r['nll']:.3f} can {r['canonical_tv']:.3f} soft {r['soft_tv']:.3f} C {r['self_kl']:.3f} okl {r.get('okl', float('nan')):.3f}" for it, r in v.items()))
+    if (O / "runs/ofull/seed=0/done.json").exists():
+        fig_training(E, arms=("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo1_training",
+                     title="ORACLE teacher (fixed exact ground-truth transitions, fixed clone correspondence): trajectories and gradient interaction. NLL baseline reused. Seed 0 thick, seeds 1-2 thin.")
+        fig_vs_ema(E)
+        if all((O / f"pca_{a}_s0.npz").exists() for a in ("ofull", "operp", "oiperp", "osym", "olat")):
+            fig_own(["nll", "ofull", "operp", "oiperp", "osym", "olat"], name="tvo3_own_pca_oracle", okl=True)
+            fig_own(["nll", "full", "perp", "iperp", "sym", "lat"], name="tvo4_own_pca_ema_okl", okl=True)
+        R = json.loads((O / "straight_path.json").read_text())
+        if "ofull|0" in R:
+            fig_straight(("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo5_straight_oracle", okl=True)
+            fig_straight(("nll", "full", "perp", "iperp", "sym", "lat"), name="tvo6_straight_ema_okl", okl=True)
+            fig_arc(("nll", "full", "perp", "iperp", "sym", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo7_arc",
+                    tau_arms=("nll", "full", "perp", "iperp", "sym", "lat", "ofull", "operp", "oiperp", "osym", "olat"))

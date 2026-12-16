@@ -20,6 +20,9 @@ in gauge-reduced coordinates exactly (Q orthonormal); the decomposition is done 
 g_n and the JEPA gradient come from ONE reverse-mode Jacobian of (L_JEPA, L_NLL) of the same forward pass.
 Every step: nll, latent, c = g_l.g_n/|g_n|^2, |g_n|, |g_l_par|, |g_l_perp|, |g applied|, |Adam update| (pre-update state).
 Checkpoints (W, teacher, Adam state) on the mechanism schedule, so arms are comparable with the existing runs.
+--teacher oracle: the teacher is the FIXED oracle T_oracle (scripts/jax_oracle_teacher.py: exact ground-truth transitions,
+fixed within-symbol clone correspondence) instead of the EMA of the student; no teacher update. `full` then applies
+g_n + g_l through the same projected-update path (identical Adam step to jd.make_step with that teacher).
 """
 from __future__ import annotations
 
@@ -44,12 +47,17 @@ def main():
     p.add_argument("--switch", type=int, default=500)
     p.add_argument("--out", required=True)
     p.add_argument("--iterations", type=int, default=5000)
+    p.add_argument("--teacher", choices=["ema", "oracle"], default="ema")
     a = p.parse_args()
     jax = jd.setup(); import jax.numpy as jnp
     Pj = dict(np.load(Path(a.problems) / f"jepa_seed={a.seed}.npz")); Pn = dict(np.load(Path(a.problems) / f"nll_seed={a.seed}.npz"))
     params, opt, loss_j, upd_j, _, tau, _ = jd.make_step(Pj)
     _, _, _, upd_n, _, _, _ = jd.make_step(Pn)
     state = opt.init(params); teacher = jax.nn.softmax(params["W"], -1)
+    fixed = a.teacher == "oracle"
+    if fixed:
+        import jax_oracle_teacher as jo
+        teacher = jnp.exp(jnp.asarray(jo.oracle_logT(Pj["clone_obs"])))
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
 
     def grads(W, teacher):
@@ -84,9 +92,10 @@ def main():
             elif mode in ("iperp", "ipar", "lat"):
                 npar, nperp = inverse(gn, gl); g = gl + {"iperp": nperp, "ipar": npar, "lat": 0. * gn}[mode]
             else:
-                g = gn + {"perp": gperp, "par": gpar, "rand": rand_comp(gn, gperp)}[mode]
+                g = gn + {"full": gl, "perp": gperp, "par": gpar, "rand": rand_comp(gn, gperp)}[mode]
             u, state = opt.update({"W": g}, state, params); params = {"W": params["W"] + u["W"]}
-            teacher = tau * teacher + (1 - tau) * jax.nn.softmax(params["W"], -1)
+            if not fixed:
+                teacher = tau * teacher + (1 - tau) * jax.nn.softmax(params["W"], -1)
             return params, state, teacher, vals, jnp.all(jnp.isfinite(g)), u["W"]
         return update
 
@@ -100,7 +109,7 @@ def main():
         return jnp.stack([vals[1], vals[0] - vals[1], c, nrm(gn), nrm(gl), nrm(gpar), nrm(gperp), nrm(g), nrm(u)])
     KEYS = ("nll", "latent", "c", "g_n", "g_l", "g_l_par", "g_l_perp", "g_applied", "adam_update")
 
-    step = {"nll": jax.jit(upd_n), "full": jax.jit(upd_j), "perp": jax.jit(make_proj("perp")), "par": jax.jit(make_proj("par")), "rand": jax.jit(make_proj("rand")), **{m: jax.jit(make_proj(m)) for m in ("iperp", "ipar", "lat", "sym", "symc")}}
+    step = {"nll": jax.jit(upd_n), "full": jax.jit(make_proj("full") if fixed else upd_j), "perp": jax.jit(make_proj("perp")), "par": jax.jit(make_proj("par")), "rand": jax.jit(make_proj("rand")), **{m: jax.jit(make_proj(m)) for m in ("iperp", "ipar", "lat", "sym", "symc")}}
     stat = {m: jax.jit(lambda W, T, s, m=m: stats(W, T, s, m)) for m in ("nll", "full", "perp", "par", "rand", "iperp", "ipar", "lat", "sym", "symc")}
     ema = jax.jit(lambda T, W: tau * T + (1 - tau) * jax.nn.softmax(W, -1))
     evals = set(jm.eval_iterations(a.iterations))
@@ -118,7 +127,7 @@ def main():
             save(it)
         if it == a.iterations:
             break
-        if mode in ("nll", "full"):
+        if mode == "nll" or (mode == "full" and not fixed):
             params, state, nt, value, aux, ok, _ = step[mode](params, state, teacher if mode == "full" else jnp.zeros(()))
             teacher = nt if mode == "full" else ema(teacher, params["W"])
         else:
