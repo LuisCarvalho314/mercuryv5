@@ -145,7 +145,7 @@ def stage_merge():
     """Cross-arm quantities over every arm with a per-arm result: joint raw-label PCA of sqrt J and the
     permutation-invariant kernel distances |G_A - G_B|_F at matched checkpoints."""
     meta = json.loads((OUT / "meta.json").read_text()); mask = np.array(meta["mask"])
-    arms = [a for a in ("nll", "full", "ofull", "ema000", "ema010", "ema025", "ema050", "ema090") if (OUT / "arms" / f"{a}.json").exists()]
+    arms = [a for a in ("nll", "full", "ofull", "ema000", "ema010", "ema025", "ema050", "ema090", "hl010", "hl020", "hl030", "hl080", "hl160") if (OUT / "arms" / f"{a}.json").exists()]
     res = dict(H_S_given_X=meta["H_S_given_X"], true_model=meta["true_model"], arms={a: json.loads((OUT / "arms" / f"{a}.json").read_text()) for a in arms})
     S = {a: dict(np.load(OUT / "arms" / f"{a}.npz")) for a in arms}; store = {}
     for a in arms:

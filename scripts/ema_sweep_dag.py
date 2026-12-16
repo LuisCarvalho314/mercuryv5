@@ -26,7 +26,7 @@ EVO = ROOT / "results/diagnostics/jepa_landscape_l23/evolution"
 LAND = ROOT / "results/diagnostics/jepa_landscape_l23"
 TI = ROOT / "results/diagnostics/transverse_intervention_l23"
 SW = ROOT / "results/diagnostics/ema_sweep_l23"; DAG = SW / "dag"; LOGS = SW / "logs"
-SWEEP = ("ema000", "ema010", "ema025", "ema050", "ema090")
+SWEEP = ("ema000", "ema010", "ema025", "ema050", "ema090", "hl010", "hl020", "hl030", "hl080", "hl160")
 CK = [0, 10, 25, 50, 75, 100, 150, 200, 250] + list(range(500, 5001, 250))
 PERM_ITS = (50, 75, 100, 150, 200, 250, 500, 750, 1000, 5000)
 
@@ -76,10 +76,11 @@ def build():
 
 
 def main():
-    p = argparse.ArgumentParser(); p.add_argument("--slots", type=int, default=9); p.add_argument("--retry-failed", action="store_true")
+    p = argparse.ArgumentParser(); p.add_argument("--slots", type=int, default=10); p.add_argument("--retry-failed", action="store_true")
     p.add_argument("--report-every", type=float, default=240.); a = p.parse_args()
     DAG.mkdir(parents=True, exist_ok=True); LOGS.mkdir(parents=True, exist_ok=True); os.chdir(ROOT)
-    N = build(); env = dict(os.environ, PYTHONPATH=".:src")
+    N = build(); env = dict(os.environ, PYTHONPATH=".:src", XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1",
+                            OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1", MKL_NUM_THREADS="1")   # one core per job
     if a.retry_failed:
         for f in DAG.glob("*.failed"):
             f.unlink()

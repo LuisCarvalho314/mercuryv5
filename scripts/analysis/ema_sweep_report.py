@@ -17,12 +17,14 @@ TI = ROOT / "results/diagnostics/transverse_intervention_l23"; MECH = ROOT / "re
 EVO = ROOT / "results/diagnostics/jepa_landscape_l23/evolution"; JAC = ROOT / "results/diagnostics/jepa_landscape_l23/jacobian"
 HES = ROOT / "results/diagnostics/jepa_landscape_l23/hessians"
 FIG = ROOT / "results/diagnostics/ema_sweep_l23/figures"
-BETAS = (("ema000", 0.0), ("ema010", 0.1), ("ema025", 0.25), ("ema050", 0.5), ("ema090", 0.9), ("full", 2 ** (-1 / 40)))
+BETAS = (("ema000", 0.0), ("ema010", 0.1), ("ema025", 0.25), ("ema050", 0.5), ("ema090", 0.9), ("hl010", 2 ** -.1), ("hl020", 2 ** -.05),
+         ("hl030", 2 ** (-1 / 30)), ("full", 2 ** (-1 / 40)), ("hl080", 2 ** (-1 / 80)), ("hl160", 2 ** (-1 / 160)))
+HALF = {a: (0. if b == 0 else -1 / np.log2(b)) for a, b in BETAS}                  # teacher half-life in Adam steps
 _cm = plt.get_cmap("Oranges")
 STYLE = {"nll": dict(color="#257de0", ls="--", label="NLL"), "ofull": dict(color="#191919", ls="-.", label="oracle teacher"),
-         **{a: dict(color=_cm(0.3 + 0.7 * k / 5), ls="-", label=f"EMA beta={b:.4g}") for k, (a, b) in enumerate(BETAS)}}
+         **{a: dict(color=_cm(0.25 + 0.75 * k / (len(BETAS) - 1)), ls="-", label=f"EMA beta={b:.4g} (h {(0. if b == 0 else -1 / np.log2(b)):.3g})") for k, (a, b) in enumerate(BETAS)}}
 ARMS = ("nll", *[a for a, _ in BETAS], "ofull")
-MRUN = {"nll": "nll", "full": "jepa", **{a: a for a, _ in BETAS[:-1]}}                 # mechanism / Lanczos run names
+MRUN = {"nll": "nll", "full": "jepa", **{a: a for a, _ in BETAS if a != "full"}}                 # mechanism / Lanczos run names
 BETA = dict(BETAS)
 
 
@@ -302,20 +304,20 @@ def fig_summary(Sm):
             ("teacher_param_dist_250", "teacher-student distance at it 250", None), ("first_canon_below_0.5", "first it with canonical TV < 0.5", "log"))
     fig, axs = plt.subplots(3, 4, figsize=(22, 13), layout="constrained"); axs = axs.ravel()
     for ax, (k, t, sc) in zip(axs, keys):
-        xs = [(b, Sm[a].get(k)) for a, b in BETAS if Sm.get(a, {}).get(k) is not None]
+        xs = [(HALF[a], Sm[a].get(k)) for a, b in BETAS if Sm.get(a, {}).get(k) is not None]
         if xs:
             ax.plot([x for x, _ in xs], [y for _, y in xs], "-", color=_cm(0.75), lw=1.2, zorder=1)
             for a, b in BETAS:
                 if Sm.get(a, {}).get(k) is not None:
-                    ax.scatter([b], [Sm[a][k]], color=STYLE[a]["color"], s=55, zorder=3, edgecolor="k", lw=.5)
+                    ax.scatter([HALF[a]], [Sm[a][k]], color=STYLE[a]["color"], s=55, zorder=3, edgecolor="k", lw=.5)
         for a in ("nll", "ofull"):
             if Sm.get(a, {}).get(k) is not None:
                 ax.axhline(Sm[a][k], **{**STYLE[a], "lw": 1.2})
-        ax.set_title(t, fontsize=9); ax.set_xlabel("EMA coefficient beta"); ax.grid(alpha=.25, lw=.5)
+        ax.set_title(t, fontsize=9); ax.set_xlabel("teacher half-life h (Adam steps; beta = 2^(-1/h), beta = 0 at h = 0)"); ax.set_xscale("symlog", linthresh=1); ax.grid(alpha=.25, lw=.5)
         if sc and xs and all(y > 0 for _, y in xs):
             ax.set_yscale(sc)
     axs[0].legend(handles=[plt.Line2D([], [], **STYLE["nll"]), plt.Line2D([], [], **STYLE["ofull"])], fontsize=7.5)
-    fig.suptitle("Summary vs EMA coefficient (seed 0; points = sweep arms incl. existing beta = 0.9828; lines = NLL / oracle baselines). Missing points: not yet computed.", fontsize=11)
+    fig.suptitle("Summary vs teacher half-life (seed 0; points = sweep arms incl. existing h = 40; lines = NLL / oracle baselines). Missing points: not yet computed.", fontsize=11)
     fig.savefig(FIG / "tve7_summary_vs_beta.png", dpi=95); plt.close(fig)
 
 

@@ -34,7 +34,7 @@ import jax_landscape_projection as lp_  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "results/diagnostics/transverse_intervention_l23"
 ARMS = ("nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "symc", "ofull", "operp", "oiperp", "osym", "olat",
-        "ema000", "ema010", "ema025", "ema050", "ema090")      # EMA-coefficient sweep (scripts/jax_ema_sweep.py link)
+        "ema000", "ema010", "ema025", "ema050", "ema090", "hl010", "hl020", "hl030", "hl080", "hl160")      # EMA-coefficient sweep (scripts/jax_ema_sweep.py link)
 
 
 def run_dir(arm, seed):

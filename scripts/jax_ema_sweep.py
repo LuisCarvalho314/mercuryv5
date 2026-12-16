@@ -35,7 +35,8 @@ import jax_oracle_teacher as jo  # noqa: E402
 import jax_soft_assignment as sa  # noqa: E402
 import jax_transverse_eval as te  # noqa: E402
 
-SWEEP = {"ema000": 0.0, "ema010": 0.1, "ema025": 0.25, "ema050": 0.5, "ema090": 0.9}
+SWEEP = {"ema000": 0.0, "ema010": 0.1, "ema025": 0.25, "ema050": 0.5, "ema090": 0.9,
+         **{f"hl{h:03d}": 2 ** (-1 / h) for h in (10, 20, 30, 80, 160)}}          # half-life arms: beta = 2^(-1/h)
 BETA = {**SWEEP, "full": 2 ** (-1 / 40)}
 OUT = te.OUT / "ema_sweep"
 KEYS = ("nll", "latent", "c", "g_n", "g_l", "g_l_par", "g_l_perp", "g_applied", "adam_update")

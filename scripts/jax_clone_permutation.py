@@ -44,7 +44,7 @@ ARMS = ("nll", "full", "ofull")
 PERM_ITS = (50, 75, 100, 150, 200, 250, 500, 750, 1000, 5000)
 N_CTRL = 64
 OUT = te.OUT / "clone_perm"
-LANCZOS = {"nll": "nll", "full": "jepa", **{f"ema{b}": f"ema{b}" for b in ("000", "010", "025", "050", "090")}}   # arm -> Lanczos run name
+LANCZOS = {"nll": "nll", "full": "jepa", **{a: a for a in ("ema000", "ema010", "ema025", "ema050", "ema090", "hl010", "hl020", "hl030", "hl080", "hl160")}}   # arm -> Lanczos run name
 HKIND = {"nll": "nll"}                                                                                 # Hessian kind (default jepa)
 
 
