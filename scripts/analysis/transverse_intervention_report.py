@@ -193,6 +193,58 @@ def fig_alignment(ema=("nll", "full", "perp", "iperp", "sym", "lat"), ora=("oful
     fig.savefig(FIG / "tvo8_alignment.png", dpi=100); plt.close(fig); print("wrote tvo8_alignment")
 
 
+def fig_joint_oracle(seed=0, name="tvo9_joint_oracle_ema"):
+    """Joint PCA per (EMA arm, oracle arm) pair (scripts/jax_pair_pca.py --relabel): the EMA trajectory is relabelled into
+    the oracle's clone labelling with its single within-symbol permutation, then one balanced plane is fitted on both.
+    Columns: observation NLL, oracle-conditioned latent KL, intrinsic consistency C, soft and canonical physical TV.
+    Contour levels shared across rows per quantity. EMA dashed, oracle solid; dashed white: straight lines theta_0 -> theta_F."""
+    from matplotlib.colors import BoundaryNorm
+    Ds = {e: np.load(O / f"pca_{e}_{o}_s{seed}.npz") for e, o in PAIRS if (O / f"pca_{e}_{o}_s{seed}.npz").exists()}
+    keys = [("nll", "observation NLL", "magma_r", True), ("okl", "oracle-conditioned latent KL", "magma_r", True), ("C", "intrinsic consistency C", "magma_r", True),
+            ("tv", "physical TV (soft)", "viridis", False), ("can", "physical TV (canonical; stepwise)", "viridis", False)]
+    keys = [k for k in keys if all(k[0] in D.files for D in Ds.values())]
+    lev = {}
+    for k, _, _, log in keys:
+        allv = np.concatenate([D[k].ravel() for D in Ds.values()] + ([D["tv"].ravel() for D in Ds.values()] if k == "can" else []))
+        lo, hi = np.quantile(allv, .01), np.quantile(allv, .97); lev[k] = np.geomspace(max(lo, 1e-4), hi, 24) if log else np.linspace(lo, hi, 24)
+    if "can" in lev:
+        lev["tv"] = lev["can"]
+    fig, axs = plt.subplots(len(Ds), len(keys) + 1, figsize=(5.2 * len(keys) + 4.5, 5 * len(Ds)), layout="constrained", squeeze=False,
+                            gridspec_kw=dict(width_ratios=[1] * len(keys) + [.8]))
+    for r, (e, D) in enumerate(Ds.items()):
+        o = dict(PAIRS)[e]; g = D["grid"]; xy, off, grp, evr = D["xy"], D["off"], D["grp"], D["evr"]
+        its = {q: list(D[f"its_{q}"]) for q in (0, 1)}
+        for col, (k, t, cm, _) in enumerate(keys):
+            ax = axs[r, col]; V = D[k]; L = lev[k]
+            cf = ax.contourf(g, g, V.T, levels=L, cmap=cm, norm=BoundaryNorm(L, 256, extend="both"), extend="both")
+            ax.contour(g, g, V.T, levels=L[::2], colors="w", linewidths=.3, alpha=.5)
+            if k != "can":
+                h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
+                ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.4, width=.0022, scale=38)
+            for q, (arm, st) in enumerate(((e, "--"), (o, "-"))):
+                lab, c, _ = ARM[arm]; P = xy[grp == q]
+                ax.plot(P[:, 0], P[:, 1], "-", color="w", lw=3.2); ax.plot(P[:, 0], P[:, 1], st, color=c if q else "#9a9a9a" if e == "full" else c, lw=1.8,
+                                                                            label=("EMA " + lab) if q == 0 else lab)
+                ax.scatter(P[:, 0], P[:, 1], s=10, color=c, edgecolor="w", lw=.4, zorder=5, marker="o" if q else "s")
+                ax.plot(P[[0, -1], 0], P[[0, -1], 1], ":", color="w", lw=1.3, zorder=6)
+                for it, pnt in zip(its[q], P):
+                    if it in (0, 250, 500, 1000, 5000):
+                        ax.annotate(str(it), pnt, xytext=(4, 4 if q else -10), textcoords="offset points", fontsize=6.5, color="w")
+            ax.set_aspect("equal"); ax.set_xlabel(f"pair PC1 ({evr[0]:.0%})"); ax.set_ylabel(f"pair PC2 ({evr[1]:.0%})")
+            ax.set_title(f"{ARM[o][0].replace('ORACLE ', '')}: {t}", fontsize=8.5)
+            if r == len(Ds) - 1:
+                cb = fig.colorbar(cf, ax=axs[:, col], shrink=.6, location="bottom", format="%.3g", label=t, aspect=40); cb.set_ticks(L[::5])
+        axs[r, 0].legend(fontsize=6.5, loc="upper left")
+        ax = axs[r, -1]
+        for q, (arm, st) in enumerate(((e, "--"), (o, "-"))):
+            ax.plot(its[q], off[grp == q], st, color=ARM[arm][1], lw=1.8, label=("EMA" if q == 0 else "oracle"))
+        ax.set_xscale("symlog", linthresh=10); ax.set_xlabel("iteration"); ax.set_ylabel("distance from the pair plane"); ax.legend(fontsize=7)
+        ax.set_title(f"off-plane distance (PC1+PC2 {evr[0] + evr[1]:.0%})", fontsize=8.5)
+    fig.suptitle(f"Joint PCA of each EMA-teacher arm (dashed, squares) with its oracle-teacher counterpart (solid, circles), seed {seed}. EMA trajectory relabelled into the oracle "
+                 "clone labelling (one within-symbol permutation per trajectory), so starts differ by that permutation. Shared levels per column; dotted white: straight lines.", fontsize=10)
+    fig.savefig(FIG / f"{name}.png", dpi=90); plt.close(fig); print("wrote", name)
+
+
 def fig_pair(a="perp", b="full", seed=0):
     """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
     physical TV; both trajectories overlaid; explained variance and off-plane distance."""
@@ -364,6 +416,8 @@ if __name__ == "__main__":
         fig_training(E, arms=("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo1_training",
                      title="ORACLE teacher (fixed exact ground-truth transitions, fixed clone correspondence): trajectories and gradient interaction. NLL baseline reused. Seed 0 thick, seeds 1-2 thin.")
         fig_vs_ema(E)
+        if (O / "pca_full_ofull_s0.npz").exists():
+            fig_joint_oracle()
         if all((O / f"pca_{a}_s0.npz").exists() for a in ("ofull", "operp", "oiperp", "osym", "olat")):
             fig_own(["nll", "ofull", "operp", "oiperp", "osym", "olat"], name="tvo3_own_pca_oracle", okl=True)
             fig_own(["nll", "full", "perp", "iperp", "sym", "lat"], name="tvo4_own_pca_ema_okl", okl=True)
