@@ -285,6 +285,22 @@ each, about 4 s per checkpoint; `--stage fisher --tag ...`: dense eigenspaces fo
 `scripts/analysis/landscape_jacobian_report.py` (supplementary S1-S7, time series), written to
 `results/.../figures/jacobian/`.
 
+**Primary figure: `functional_space.png` / `.gif`** (`scripts/analysis/landscape_jacobian_functional.py`).
+- Both runs are plotted in one plane: training observation NLL (x, log scale) against soft-projected physical TV (y).
+- At selected checkpoints, arrows show the first-order (dNLL, dTV) of one learning-rate-0.01 step along each signal:
+  the NLL gradient, the latent gradient, the combined gradient and the actual Adam update.
+- The gradient arrows share one scale per checkpoint, so the combined arrow is exactly the NLL arrow plus the latent
+  arrow. The Adam arrow is 8-3000x longer and is drawn on its own scale.
+- What it shows:
+  - Early on, every signal points down-left: lower NLL and lower TV together.
+  - In the JEPA run after about 2000, the NLL arrow points up-left (lower NLL, worse physics) and the latent arrow points
+    down-right (better physics, higher NLL). The combined arrow vanishes, and the Adam steps wander around the
+    equilibrium.
+  - In the NLL run at 5000, the combined arrow (diagnostic only, never applied) points straight down: the latent signal
+    would improve physics at no first-order NLL cost.
+
+The phase-space diagrams (P1-P4) and the time series (S1-S7) below are supplementary.
+
 **Quantities.** All are per unit direction v in gauge-reduced logits.
 - Observation visibility: v'F_obs v (F_obs is the Fisher of the predictive observation distributions along the
   sequence).
