@@ -31,12 +31,14 @@ import jax_transverse_eval as te  # noqa: E402
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--arms", nargs="+", default=["perp", "full"]); p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--res", type=int, default=41); p.add_argument("--relabel", action="store_true"); a = p.parse_args()
+    p.add_argument("--res", type=int, default=41); p.add_argument("--relabel", action="store_true")
+    p.add_argument("--okl", action="store_true", help="oracle KL surface with the oracle training correspondence (implied by --relabel)")
+    p.add_argument("--tag", default=""); a = p.parse_args(); a.okl = a.okl or a.relabel
     jax = jl.jd.setup(); import jax.numpy as jnp
     t0 = time.perf_counter(); Q = jg.Qmat(); Pj = lp_.Proj()
     P = dict(np.load(jl.MECH / "problems" / f"nll_seed={a.seed}.npz")); nll, latent, smooth = jh.objectives(P)
     Z, grp, its = [], [], {}
-    if a.relabel:
+    if a.okl:
         import jax_oracle_teacher as jo
         AL = json.loads((te.OUT / "oracle_align.json").read_text()); Or = jo.Oracle(a.seed); lq_or = jnp.asarray(Or.lq)
 
@@ -56,14 +58,14 @@ def main():
 
     def m(W):
         lT = jax.nn.log_softmax(W, -1); v = [nll(lT), Pj._soft(W, frozen=False)[0], latent(lT, smooth(lT)[1])]
-        return jnp.stack(v + ([latent(lT, lq_or)] if a.relabel else []))
+        return jnp.stack(v + ([latent(lT, lq_or)] if a.okl else []))
     F = jax.jit(jax.vmap(m))
     Wg = np.stack([(Q @ (mu + x * B[0] + y * B[1])).reshape(4, 40, 40) for x, y in zip(A.ravel(), Bm.ravel())])
     V = np.concatenate([np.asarray(F(jnp.asarray(Wg[i:i + 16]))) for i in range(0, len(Wg), 16)]).reshape(A.shape + (-1,))
     Wc = np.stack([(Q @ z).reshape(4, 40, 40) for z in Z]); C = np.concatenate([np.asarray(F(jnp.asarray(Wc[i:i + 16]))) for i in range(0, len(Wc), 16)])
-    out = Path(te.OUT) / f"pca_{'_'.join(a.arms)}_s{a.seed}.npz"
+    out = Path(te.OUT) / f"pca_{'_'.join(a.arms)}{a.tag}_s{a.seed}.npz"
     np.savez_compressed(out, grid=g, nll=V[..., 0], tv=V[..., 1], C=V[..., 2], xy=xy, off=off, grp=grp, evr=evr[:5], B=B, mu=mu,
-                        ckpt=C, arms=np.array(a.arms), relabelled=a.relabel, **({"okl": V[..., 3]} if a.relabel else {}), **{f"its_{k}": np.array(its[arm]) for k, arm in enumerate(a.arms)})
+                        ckpt=C, arms=np.array(a.arms), relabelled=a.relabel, **({"okl": V[..., 3]} if a.okl else {}), **{f"its_{k}": np.array(its[arm]) for k, arm in enumerate(a.arms)})
     print(json.dumps(dict(evr=evr[:4].round(4).tolist(), off_mean=[float(off[grp == k].mean()) for k in range(len(a.arms))],
                           off_max=[float(off[grp == k].max()) for k in range(len(a.arms))], half_width=float(h))), f"{time.perf_counter() - t0:.0f}s")
 
