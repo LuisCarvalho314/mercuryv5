@@ -1,0 +1,59 @@
+"""Joint PCA of two intervention arms only (default: transverse-only vs full JEPA, seed 0) and exact landscapes on it.
+
+Fit: all checkpoints of both arms in gauge-reduced coordinates, equal total weight per arm, centred at the weighted mean,
+unconstrained SVD (top-2 directions). Grid: 41 x 41, half-width 1.08 x max |in-plane coordinate|.
+Surfaces at every grid point (forward passes only): observation NLL, soft physical TV, intrinsic latent consistency
+C = KL(q_theta || alpha_theta) (self-smoothed, filtering and forward-backward recomputed). Also exact values at the
+checkpoints, explained variance and off-plane distances.
+Output: results/diagnostics/transverse_intervention_l23/pair_{a}_{b}_s{seed}.npz
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jax_hessian as jh  # noqa: E402
+import jax_landscape as jl  # noqa: E402
+import jax_landscape_geometry as jg  # noqa: E402
+import jax_landscape_projection as lp_  # noqa: E402
+import jax_transverse_eval as te  # noqa: E402
+
+
+def main():
+    p = argparse.ArgumentParser(); p.add_argument("--arms", nargs=2, default=["perp", "full"]); p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--res", type=int, default=41); a = p.parse_args()
+    jax = jl.jd.setup(); import jax.numpy as jnp
+    t0 = time.perf_counter(); Q = jg.Qmat(); Pj = lp_.Proj()
+    P = dict(np.load(jl.MECH / "problems" / f"nll_seed={a.seed}.npz")); nll, latent, smooth = jh.objectives(P)
+    Z, grp, its = [], [], {}
+    for k, arm in enumerate(a.arms):
+        d = te.run_dir(arm, a.seed); its[arm] = te.its_of(d)
+        for it in its[arm]:
+            Z.append(np.load(d / f"iteration={it}.npz")["W"].ravel() @ Q); grp.append(k)
+    Z = np.array(Z); grp = np.array(grp); w = np.array([1 / (grp == g).sum() for g in grp]); w /= w.sum()
+    mu = w @ Z; X = (Z - mu) * np.sqrt(w)[:, None]
+    _, s, Vt = np.linalg.svd(X, full_matrices=False); B = Vt[:2]; evr = (s ** 2 / (s ** 2).sum())
+    xy = (Z - mu) @ B.T; off = np.linalg.norm(Z - mu - xy @ B, axis=1)
+    h = 1.08 * np.abs(xy).max(); g = np.linspace(-h, h, a.res); A, Bm = np.meshgrid(g, g, indexing="ij")
+
+    def m(W):
+        lT = jax.nn.log_softmax(W, -1); return jnp.stack([nll(lT), Pj._soft(W, frozen=False)[0], latent(lT, smooth(lT)[1])])
+    F = jax.jit(jax.vmap(m))
+    Wg = np.stack([(Q @ (mu + x * B[0] + y * B[1])).reshape(4, 40, 40) for x, y in zip(A.ravel(), Bm.ravel())])
+    V = np.concatenate([np.asarray(F(jnp.asarray(Wg[i:i + 16]))) for i in range(0, len(Wg), 16)]).reshape(A.shape + (3,))
+    Wc = np.stack([(Q @ z).reshape(4, 40, 40) for z in Z]); C = np.concatenate([np.asarray(F(jnp.asarray(Wc[i:i + 16]))) for i in range(0, len(Wc), 16)])
+    out = Path(te.OUT) / f"pair_{a.arms[0]}_{a.arms[1]}_s{a.seed}.npz"
+    np.savez_compressed(out, grid=g, nll=V[..., 0], tv=V[..., 1], C=V[..., 2], xy=xy, off=off, grp=grp, evr=evr[:5], B=B, mu=mu,
+                        ckpt=C, arms=np.array(a.arms), its=np.array(its[a.arms[0]]), its2=np.array(its[a.arms[1]]))
+    print(json.dumps(dict(evr=evr[:4].round(4).tolist(), off_mean=[float(off[grp == k].mean()) for k in (0, 1)],
+                          off_max=[float(off[grp == k].max()) for k in (0, 1)], half_width=float(h))), f"{time.perf_counter() - t0:.0f}s")
+
+
+if __name__ == "__main__":
+    main()

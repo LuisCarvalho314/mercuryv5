@@ -1,0 +1,153 @@
+"""Figures for the transverse-latent intervention (scripts/jax_transverse_intervention.py, scripts/jax_transverse_eval.py).
+
+tvi1_training.png  training curves of every arm (seed 0 thick, seeds 1-2 thin): observation NLL, canonical TV, soft TV,
+  intrinsic latent consistency C, NLL-descent productivity cos(-grad NLL, -grad soft TV), and the per-step size of the
+  applied latent component and of the Adam update (magnitude check).
+tvi2_plane.png  seed-0 trajectories of all arms on the fixed global joint-PCA landscapes (physical TV, observation NLL)
+  plus their off-plane distance (no refit).
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import global_pca_report as gp  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+O = ROOT / "results/diagnostics/transverse_intervention_l23"; FIG = O / "figures"
+MECH = ROOT / "results/diagnostics/jepa_mechanism_l23"
+ARM = {"nll": ("NLL: n", "#257de0", "-"), "full": ("full JEPA: n + l", "#191919", "-"), "perp": ("transverse: n + l_perp", "#e8590c", "-"),
+       "par": ("parallel: n + l_par", "#00b894", "-"), "perp2nll": ("transverse until 500, then NLL", "#8e44ad", "--"),
+       "rand": ("control: n + |l_perp| x random orthogonal", "#999999", "-"), "rand2nll": ("control until 500, then NLL", "#999999", "--")}
+
+
+def hist(arm, seed):
+    d = O / "runs" / arm / f"seed={seed}" / "history.jsonl"
+    return [json.loads(l) for l in d.open()] if d.exists() else None
+
+
+def fig_training(E):
+    fig, axs = plt.subplots(2, 4, figsize=(21, 9.5), layout="constrained"); axs = axs.ravel()
+    panels = (("nll", "observation NLL (nats/step)", True), ("canonical_tv", "canonical physical TV", False), ("soft_tv", "soft physical TV", False),
+              ("self_kl", "intrinsic latent consistency C = KL(q || alpha)", False), ("nll_tv_cos", "NLL-descent productivity cos(-grad NLL, -grad soft TV)", False))
+    for ax, (k, t, lg) in zip(axs, panels):
+        for arm, (lab, c, ls) in ARM.items():
+            for seed in (0, 1, 2):
+                rows = E.get(f"{arm}|{seed}")
+                if rows:
+                    ax.plot([r["iteration"] for r in rows], [r[k] for r in rows], ls, color=c, lw=2.0 if seed == 0 else .8, alpha=1 if seed == 0 else .55,
+                            label=lab if seed == 0 else None)
+        ax.set_title(t, fontsize=9); ax.set_xscale("symlog", linthresh=10); ax.axvspan(150, 1500, color="#f2c94c", alpha=.15, lw=0)
+        if lg:
+            ax.set_yscale("log")
+    axs[0].legend(fontsize=7)
+    for ax, (key, t) in zip(axs[5:7], (("rel", "applied latent component / |g_n| (seed 0, per step)"), ("adam_update", "|Adam update| per step (seed 0)"))):
+        for arm, (lab, c, ls) in ARM.items():
+            h = hist(arm, 0)
+            if not h:
+                continue
+            it = np.array([r["iteration"] for r in h])
+            if key == "rel":
+                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None}[arm]
+                if comp is None:
+                    continue
+                y = np.array([r[comp] / r["g_n"] * (r["mode"] != "nll") for r in h])
+            else:
+                y = np.array([r["adam_update"] for r in h])
+            k = 10; ys = np.convolve(y, np.ones(k) / k, mode="same")
+            ax.plot(it, ys, ls, color=c, lw=1.4, label=lab)
+        ax.set_title(t, fontsize=9); ax.set_xscale("symlog", linthresh=10); ax.set_yscale("log"); ax.axvspan(150, 1500, color="#f2c94c", alpha=.15, lw=0)
+    ax = axs[7]
+    for arm, (lab, c, ls) in ARM.items():
+        h = hist(arm, 0)
+        if h and arm != "nll":
+            it = np.array([r["iteration"] for r in h]); y = np.convolve([r["c"] for r in h], np.ones(10) / 10, mode="same")
+            ax.plot(it, y, ls, color=c, lw=1.4, label=lab)
+    ax.axhline(0, color="#999", lw=.6); ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.set_ylim(-1.6, 1.0)
+    ax.set_title("c = g_l . g_n / |g_n|^2 at the arm's own state (negative: latent opposes NLL)", fontsize=9)
+    for ax in axs:
+        ax.set_xlabel("iteration")
+    fig.suptitle("Causal intervention on the latent gradient (level 23; identical init, sequence, lr, Adam, EMA teacher). "
+                 "Seed 0 thick, seeds 1-2 thin; shaded 150-1500.", fontsize=10)
+    FIG.mkdir(parents=True, exist_ok=True); fig.savefig(FIG / "tvi1_training.png", dpi=110); plt.close(fig); print("wrote tvi1_training")
+
+
+def fig_plane(E):
+    G = gp.load(); S = json.loads(str(G["summary"])); g = G["grid"]
+    fig, axs = plt.subplots(1, 3, figsize=(21, 7), layout="constrained", gridspec_kw=dict(width_ratios=[1, 1, .8]))
+    for ax, V, lev, cm, t in ((axs[0], G["tv"], gp.levels(G)["tv"], "viridis", "physical TV (soft)"),
+                              (axs[1], G["nll"], gp.levels(G)["nll"], "magma_r", "observation NLL")):
+        gp.surface(ax, G, V, lev, cm); gp.axis_labels(ax, S); ax.set_title(t + " on the fixed global plane; seed-0 arms projected")
+        for arm, (lab, c, ls) in ARM.items():
+            rows = E.get(f"{arm}|0")
+            if not rows:
+                continue
+            xy = np.array([r["xy"] for r in rows]); ax.plot(xy[:, 0], xy[:, 1], ls, color=c, lw=2.2, label=lab, path_effects=None)
+            ax.plot(xy[:, 0], xy[:, 1], "o", color=c, ms=3, mec="w", mew=.4)
+            for r, p in zip(rows, xy):
+                if r["iteration"] in (500, 1500, 5000):
+                    ax.annotate(str(r["iteration"]), p, xytext=(3, 3), textcoords="offset points", fontsize=6.5, color="w")
+        ax.set_xlim(g[0], g[-1]); ax.set_ylim(g[0], g[-1])
+    axs[0].legend(fontsize=7, loc="upper left")
+    for arm, (lab, c, ls) in ARM.items():
+        rows = E.get(f"{arm}|0")
+        if rows:
+            axs[2].plot([r["iteration"] for r in rows], [r["off"] for r in rows], ls, color=c, lw=1.8, label=lab)
+    axs[2].set_xscale("symlog", linthresh=10); axs[2].set_xlabel("iteration"); axs[2].set_ylabel("distance from the plane")
+    axs[2].set_title("off-plane displacement (plane values at a marker are not its own)"); axs[2].legend(fontsize=7)
+    fig.savefig(FIG / "tvi2_plane.png", dpi=110); plt.close(fig); print("wrote tvi2_plane")
+
+
+def table(E):
+    keys = (150, 250, 500, 1000, 1500, 5000); out = {}
+    for arm in ARM:
+        for seed in (0, 1, 2):
+            rows = {r["iteration"]: r for r in E.get(f"{arm}|{seed}", [])}
+            if rows:
+                out[f"{arm}|{seed}"] = {it: {k: round(rows[it][k], 4) for k in ("nll", "canonical_tv", "soft_tv", "self_kl", "nll_tv_cos")} for it in keys if it in rows}
+    (O / "summary.json").write_text(json.dumps(out, indent=1)); return out
+
+
+if __name__ == "__main__":
+    E = json.loads((O / "eval.json").read_text()); fig_training(E); fig_plane(E); T = table(E)
+    for k, v in T.items():
+        print(k, " | ".join(f"{it}: nll {r['nll']:.3f} can {r['canonical_tv']:.3f} soft {r['soft_tv']:.3f} C {r['self_kl']:.3f} p {r['nll_tv_cos']:+.2f}" for it, r in v.items()))
+
+
+def fig_pair(a="perp", b="full", seed=0):
+    """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
+    physical TV; both trajectories overlaid; explained variance and off-plane distance."""
+    from matplotlib.colors import BoundaryNorm
+    D = np.load(O / f"pair_{a}_{b}_s{seed}.npz"); g = D["grid"]; xy, off, grp, evr = D["xy"], D["off"], D["grp"], D["evr"]
+    its = {0: list(D["its"]), 1: list(D["its2"])}
+    fig, axs = plt.subplots(1, 4, figsize=(24, 6.4), layout="constrained", gridspec_kw=dict(width_ratios=[1, 1, 1, .75]))
+    for ax, k, cm, t, log in ((axs[0], "nll", "magma_r", "observation NLL", True), (axs[1], "C", "magma_r", "intrinsic latent consistency C = KL(q || alpha)", True),
+                              (axs[2], "tv", "viridis", "physical TV (soft)", False)):
+        V = D[k]; lev = np.geomspace(V.min(), np.quantile(V, .98), 24) if log else np.linspace(V.min(), np.quantile(V, .98), 24)
+        cf = ax.contourf(g, g, V.T, levels=lev, cmap=cm, norm=BoundaryNorm(lev, 256, extend="both"), extend="both")
+        ax.contour(g, g, V.T, levels=lev[::2], colors="w", linewidths=.3, alpha=.55); fig.colorbar(cf, ax=ax, shrink=.8, format="%.3g")
+        h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
+        ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.45, width=.0022, scale=38)
+        for q, arm in enumerate((a, b)):
+            lab, c, ls = ARM[arm]; P = xy[grp == q]
+            ax.plot(P[:, 0], P[:, 1], ls, color="w", lw=3.2); ax.plot(P[:, 0], P[:, 1], ls, color=c, lw=1.8, label=lab)
+            ax.scatter(P[:, 0], P[:, 1], s=12, color=c, edgecolor="w", lw=.4, zorder=5)
+            for it, p in zip(its[q], P):
+                if it in (0, 250, 500, 1000, 1500, 5000):
+                    ax.annotate(str(it), p, xytext=(4, 4 if q == 0 else -10), textcoords="offset points", fontsize=7, color="w")
+        ax.set_title(t); ax.set_xlabel(f"pair PC1 ({evr[0]:.0%} of balanced variance)"); ax.set_ylabel(f"pair PC2 ({evr[1]:.0%})"); ax.set_aspect("equal")
+    axs[0].legend(fontsize=7, loc="upper left")
+    for q, arm in enumerate((a, b)):
+        lab, c, ls = ARM[arm]; axs[3].plot(its[q], off[grp == q], ls, color=c, lw=1.8, label=lab)
+    axs[3].set_xscale("symlog", linthresh=10); axs[3].set_xlabel("iteration"); axs[3].set_ylabel("distance from the pair plane"); axs[3].legend(fontsize=7)
+    axs[3].set_title(f"off-plane displacement (PC1+PC2 = {evr[0] + evr[1]:.0%}; PC3 = {evr[2]:.0%})")
+    fig.suptitle(f"Joint PCA of only the {ARM[a][0]} and {ARM[b][0]} trajectories (seed {seed}; unconstrained, equal weight per arm; new plane, not the global one). "
+                 "Exact surfaces on a 41 x 41 grid; white arrows: in-plane descent fields (unit length).", fontsize=10)
+    fig.savefig(FIG / f"tvi3_pair_{a}_{b}_s{seed}.png", dpi=110); plt.close(fig); print("wrote", f"tvi3_pair_{a}_{b}_s{seed}")
