@@ -11,6 +11,8 @@ Arms (identical problem, initialisation, sequence, lr 0.01, Adam b1 0.9 b2 0.999
   iperp      g = g_l + g_n_perp   inverse transverse: full latent gradient + NLL component orthogonal to it
   ipar       g = g_l + g_n_par    inverse parallel (g_n_par = (g_n.g_l / |g_l|^2) g_l, 0 if |g_l|^2 < 1e-30)
   lat        g = g_l              conditional latent only (EMA teacher unchanged)
+  sym        g = g_n_perp(l) + g_l_perp(n)    symmetric transverse: each gradient projected orthogonal to the OTHER original one
+  symc       g = g_n + g_l if g_n.g_l >= 0, else sym   conflict-only symmetric transverse
 with g_n = grad L_NLL, g_l = grad L_latent (teacher posterior stop-gradient, EMA teacher of the arm's own student),
 g_l_par = (g_l.g_n / |g_n|^2) g_n (0 if |g_n|^2 < 1e-30), g_l_perp = g_l - g_l_par, recomputed every step BEFORE Adam.
 Gauge: log_softmax gradients are row-centred, so the Euclidean inner product of W-gradients equals the inner product
@@ -38,7 +40,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--problems", required=True, help="dir with nll_seed=S.npz / jepa_seed=S.npz")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--arm", required=True, choices=["nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat"])
+    p.add_argument("--arm", required=True, choices=["nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "symc"])
     p.add_argument("--switch", type=int, default=500)
     p.add_argument("--out", required=True)
     p.add_argument("--iterations", type=int, default=5000)
@@ -70,10 +72,16 @@ def main():
         ll = jnp.sum(gl * gl); cn = jnp.where(ll > 1e-30, jnp.sum(gn * gl) / jnp.maximum(ll, 1e-30), 0.)
         npar = cn * gl; return npar, gn - npar
 
+    def symmetric(gn, gl, gperp, conflict_only):                            # n_perp(l) + l_perp(n), both from the ORIGINAL gradients
+        _, nperp = inverse(gn, gl); d = nperp + gperp
+        return jnp.where(jnp.sum(gn * gl) < 0, d, gn + gl) if conflict_only else d
+
     def make_proj(mode):
         def update(params, state, teacher):
             vals, gt, gn, gl, gpar, gperp, c = grads(params["W"], teacher)
-            if mode in ("iperp", "ipar", "lat"):
+            if mode in ("sym", "symc"):
+                g = symmetric(gn, gl, gperp, mode == "symc")
+            elif mode in ("iperp", "ipar", "lat"):
                 npar, nperp = inverse(gn, gl); g = gl + {"iperp": nperp, "ipar": npar, "lat": 0. * gn}[mode]
             else:
                 g = gn + {"perp": gperp, "par": gpar, "rand": rand_comp(gn, gperp)}[mode]
@@ -86,14 +94,14 @@ def main():
         vals, gt, gn, gl, gpar, gperp, c = grads(W, teacher)
         npar, nperp = inverse(gn, gl)
         g = {"nll": gn, "full": gt, "perp": gn + gperp, "par": gn + gpar, "rand": gn + rand_comp(gn, gperp),
-             "iperp": gl + nperp, "ipar": gl + npar, "lat": gl}[mode]
+             "iperp": gl + nperp, "ipar": gl + npar, "lat": gl, "sym": symmetric(gn, gl, gperp, False), "symc": symmetric(gn, gl, gperp, True)}[mode]
         u = opt.update({"W": g}, state, {"W": W})[0]["W"]
         nrm = lambda v: jnp.sqrt(jnp.sum(v * v))                                            # noqa: E731
         return jnp.stack([vals[1], vals[0] - vals[1], c, nrm(gn), nrm(gl), nrm(gpar), nrm(gperp), nrm(g), nrm(u)])
     KEYS = ("nll", "latent", "c", "g_n", "g_l", "g_l_par", "g_l_perp", "g_applied", "adam_update")
 
-    step = {"nll": jax.jit(upd_n), "full": jax.jit(upd_j), "perp": jax.jit(make_proj("perp")), "par": jax.jit(make_proj("par")), "rand": jax.jit(make_proj("rand")), **{m: jax.jit(make_proj(m)) for m in ("iperp", "ipar", "lat")}}
-    stat = {m: jax.jit(lambda W, T, s, m=m: stats(W, T, s, m)) for m in ("nll", "full", "perp", "par", "rand", "iperp", "ipar", "lat")}
+    step = {"nll": jax.jit(upd_n), "full": jax.jit(upd_j), "perp": jax.jit(make_proj("perp")), "par": jax.jit(make_proj("par")), "rand": jax.jit(make_proj("rand")), **{m: jax.jit(make_proj(m)) for m in ("iperp", "ipar", "lat", "sym", "symc")}}
+    stat = {m: jax.jit(lambda W, T, s, m=m: stats(W, T, s, m)) for m in ("nll", "full", "perp", "par", "rand", "iperp", "ipar", "lat", "sym", "symc")}
     ema = jax.jit(lambda T, W: tau * T + (1 - tau) * jax.nn.softmax(W, -1))
     evals = set(jm.eval_iterations(a.iterations))
 

@@ -27,7 +27,8 @@ ARM = {"nll": ("NLL: n", "#257de0", "-"), "full": ("full JEPA: n + l", "#191919"
        "par": ("parallel: n + l_par", "#00b894", "-"), "perp2nll": ("transverse until 500, then NLL", "#8e44ad", "--"),
        "rand": ("control: n + |l_perp| x random orthogonal", "#999999", "-"), "rand2nll": ("control until 500, then NLL", "#999999", "--"),
        "iperp": ("inverse transverse: l + n_perp", "#c2255c", "-"), "ipar": ("inverse parallel: l + n_par", "#1098ad", "-"),
-       "lat": ("latent only: l", "#f08c00", ":")}
+       "lat": ("latent only: l", "#f08c00", ":"),
+       "sym": ("symmetric: n_perp + l_perp", "#5f3dc4", "-"), "symc": ("conflict-only symmetric", "#5f3dc4", "--")}
 
 
 def hist(arm, seed):
@@ -35,12 +36,14 @@ def hist(arm, seed):
     return [json.loads(l) for l in d.open()] if d.exists() else None
 
 
-def fig_training(E):
+def fig_training(E, arms=None, name="tvi1_training", title=None):
     fig, axs = plt.subplots(2, 4, figsize=(21, 9.5), layout="constrained"); axs = axs.ravel()
     panels = (("nll", "observation NLL (nats/step)", True), ("canonical_tv", "canonical physical TV", False), ("soft_tv", "soft physical TV", False),
               ("self_kl", "intrinsic latent consistency C = KL(q || alpha)", False), ("nll_tv_cos", "NLL-descent productivity cos(-grad NLL, -grad soft TV)", False))
     for ax, (k, t, lg) in zip(axs, panels):
         for arm, (lab, c, ls) in ARM.items():
+            if arms and arm not in arms:
+                continue
             for seed in (0, 1, 2):
                 rows = E.get(f"{arm}|{seed}")
                 if rows:
@@ -53,11 +56,11 @@ def fig_training(E):
     for ax, (key, t) in zip(axs[5:7], (("rel", "applied latent component / |g_n| (seed 0, per step)"), ("adam_update", "|Adam update| per step (seed 0)"))):
         for arm, (lab, c, ls) in ARM.items():
             h = hist(arm, 0)
-            if not h:
+            if not h or (arms and arm not in arms):
                 continue
             it = np.array([r["iteration"] for r in h])
             if key == "rel":
-                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None, "iperp": None, "ipar": None, "lat": None}[arm]
+                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None, "iperp": None, "ipar": None, "lat": None, "sym": None, "symc": None}[arm]
                 if comp is None:
                     continue
                 y = np.array([r[comp] / r["g_n"] * (r["mode"] != "nll") for r in h])
@@ -69,7 +72,7 @@ def fig_training(E):
     ax = axs[7]
     for arm, (lab, c, ls) in ARM.items():
         h = hist(arm, 0)
-        if h and arm != "nll":
+        if h and arm != "nll" and (not arms or arm in arms):
             it = np.array([r["iteration"] for r in h]); y = np.convolve([r["c"] for r in h], np.ones(10) / 10, mode="same")
             ax.plot(it, y, ls, color=c, lw=1.4, label=lab)
     ax.axhline(0, color="#999", lw=.6); ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.set_ylim(-1.6, 1.0)
@@ -78,7 +81,12 @@ def fig_training(E):
         ax.set_xlabel("iteration")
     fig.suptitle("Causal intervention on the latent gradient (level 23; identical init, sequence, lr, Adam, EMA teacher). "
                  "Seed 0 thick, seeds 1-2 thin; shaded 150-1500.", fontsize=10)
-    FIG.mkdir(parents=True, exist_ok=True); fig.savefig(FIG / "tvi1_training.png", dpi=110); plt.close(fig); print("wrote tvi1_training")
+    if title:
+        fig.suptitle(title, fontsize=10)
+    FIG.mkdir(parents=True, exist_ok=True); fig.savefig(FIG / f"{name}.png", dpi=110); plt.close(fig); print("wrote", name)
+
+
+PLANE_ARMS = ("nll", "full", "perp", "par", "perp2nll")
 
 
 def fig_plane(E):
@@ -89,7 +97,7 @@ def fig_plane(E):
         gp.surface(ax, G, V, lev, cm); gp.axis_labels(ax, S); ax.set_title(t + " on the fixed global plane; seed-0 arms projected")
         for arm, (lab, c, ls) in ARM.items():
             rows = E.get(f"{arm}|0")
-            if not rows:
+            if not rows or arm not in PLANE_ARMS:
                 continue
             xy = np.array([r["xy"] for r in rows]); ax.plot(xy[:, 0], xy[:, 1], ls, color=c, lw=2.2, label=lab, path_effects=None)
             ax.plot(xy[:, 0], xy[:, 1], "o", color=c, ms=3, mec="w", mew=.4)
@@ -100,7 +108,7 @@ def fig_plane(E):
     axs[0].legend(fontsize=7, loc="upper left")
     for arm, (lab, c, ls) in ARM.items():
         rows = E.get(f"{arm}|0")
-        if rows:
+        if rows and arm in PLANE_ARMS:
             axs[2].plot([r["iteration"] for r in rows], [r["off"] for r in rows], ls, color=c, lw=1.8, label=lab)
     axs[2].set_xscale("symlog", linthresh=10); axs[2].set_xlabel("iteration"); axs[2].set_ylabel("distance from the plane")
     axs[2].set_title("off-plane displacement (plane values at a marker are not its own)"); axs[2].legend(fontsize=7)
@@ -116,11 +124,6 @@ def table(E):
                 out[f"{arm}|{seed}"] = {it: {k: round(rows[it][k], 4) for k in ("nll", "canonical_tv", "soft_tv", "self_kl", "nll_tv_cos")} for it in keys if it in rows}
     (O / "summary.json").write_text(json.dumps(out, indent=1)); return out
 
-
-if __name__ == "__main__":
-    E = json.loads((O / "eval.json").read_text()); fig_training(E); fig_plane(E); T = table(E)
-    for k, v in T.items():
-        print(k, " | ".join(f"{it}: nll {r['nll']:.3f} can {r['canonical_tv']:.3f} soft {r['soft_tv']:.3f} C {r['self_kl']:.3f} p {r['nll_tv_cos']:+.2f}" for it, r in v.items()))
 
 
 def fig_pair(a="perp", b="full", seed=0):
@@ -269,3 +272,18 @@ def fig_arc(arms=("nll", "full", "perp", "par", "perp2nll", "rand2nll", "iperp",
     if rr:
         axs[2].text(.02, .98, f"random control (not shown): tau {rr['tau_lower']:.2f}, chord {rr['chord']:.0f}: a near-straight runaway", transform=axs[2].transAxes, va="top", fontsize=7)
     fig.savefig(FIG / "tvi6_arc.png", dpi=110); plt.close(fig); print("wrote tvi6_arc")
+
+
+if __name__ == "__main__":
+    E = json.loads((O / "eval.json").read_text())
+    fig_training(E, arms=("nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll"))
+    fig_training(E, arms=("nll", "full", "perp", "iperp", "ipar", "lat"), name="tvi7_inverse",
+                 title="Inverse interventions: full latent gradient kept, NLL projected (l + n_perp, l + n_par, l only) vs NLL / full / forward transverse. Seed 0 thick, seeds 1-2 thin.")
+    fig_training(E, arms=("nll", "full", "perp", "iperp", "sym", "symc"), name="tvi8_symmetric",
+                 title="Symmetric interventions: n_perp + l_perp (always / only under conflict) vs NLL / full / forward and inverse transverse. Seed 0 thick, seeds 1-2 thin.")
+    fig_plane(E); T = table(E)
+    new = [a for a in ("iperp", "ipar", "lat", "sym", "symc") if (O / f"pca_{a}_s0.npz").exists()]
+    if new:
+        fig_own(["nll", "full", "perp"] + new, name="tvi9_own_pca_inverse_symmetric")
+    for k, v in T.items():
+        print(k, " | ".join(f"{it}: nll {r['nll']:.3f} can {r['canonical_tv']:.3f} soft {r['soft_tv']:.3f} C {r['self_kl']:.3f} p {r['nll_tv_cos']:+.2f}" for it, r in v.items()))
