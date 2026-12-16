@@ -160,6 +160,39 @@ def fig_vs_ema(E):
     fig.savefig(FIG / "tvo2_oracle_vs_ema.png", dpi=100); plt.close(fig); print("wrote tvo2_oracle_vs_ema")
 
 
+def fig_alignment(ema=("nll", "full", "perp", "iperp", "sym", "lat"), ora=("ofull", "operp", "oiperp", "osym", "olat")):
+    """Is the late oracle-KL rise a correspondence artefact? (scripts/jax_oracle_teacher.py optalign; no labels.)
+    Oracle KL under the fixed final-checkpoint alignment (solid) and the checkpoint-specific KL-optimal within-symbol
+    permutation (dashed); oracle arms also under the training correspondence (dotted). Penalty = fixed - optimal (>= 0).
+    Re-matched = fraction of clones whose optimal partner differs from the fixed alignment. Seed 0 thick, seeds 1-2 thin."""
+    R = json.loads((O / "oracle_kl_alignment.json").read_text())
+    groups = [("EMA teacher", ema)] + ([("oracle teacher", ora)] if any(f"{a}|0" in R for a in ora) else [])
+    cols = ("observation NLL", "canonical TV", "oracle KL: fixed (solid) vs checkpoint-optimal (dashed)", "alignment penalty: fixed - optimal", "fraction of clones re-matched vs fixed")
+    fig, axs = plt.subplots(len(groups), len(cols), figsize=(5 * len(cols), 4.6 * len(groups)), layout="constrained", squeeze=False)
+    for g, (gname, arms) in enumerate(groups):
+        for arm in arms:
+            lab, c, _ = ARM[arm]
+            for seed in (0, 1, 2):
+                rows = R.get(f"{arm}|{seed}")
+                if not rows:
+                    continue
+                it = [r["iteration"] for r in rows]; kw = dict(color=c, lw=1.8 if seed == 0 else .7, alpha=1 if seed == 0 else .55)
+                axs[g, 0].plot(it, [r["nll"] for r in rows], **kw, label=lab if seed == 0 else None)
+                axs[g, 1].plot(it, [r["canonical_tv"] for r in rows], **kw)
+                axs[g, 2].plot(it, [r["okl_fixed"] for r in rows], "-", **kw); axs[g, 2].plot(it, [r["okl_opt"] for r in rows], "--", **kw)
+                if "okl_train" in rows[0]:
+                    axs[g, 2].plot(it, [r["okl_train"] for r in rows], ":", **kw)
+                axs[g, 3].plot(it, [max(r["okl_fixed"] - r["okl_opt"], 1e-6) for r in rows], **kw)
+                axs[g, 4].plot(it, [r["rematched"] for r in rows], **kw)
+        for j, t in enumerate(cols):
+            ax = axs[g, j]; ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.set_title(f"{gname}: {t}", fontsize=9); ax.set_xlabel("iteration")
+            ax.axvspan(1000, 5000, color="0.93", zorder=0)
+        axs[g, 0].set_yscale("log"); axs[g, 3].set_yscale("log"); axs[g, 0].legend(fontsize=7)
+    fig.suptitle("Oracle KL under a fixed (final-checkpoint) vs checkpoint-specific KL-optimal within-symbol clone alignment (exact Hungarian on the KL; no physical labels). "
+                 "Grey band: late phase (>= 1000). Oracle arms: dotted = training correspondence.", fontsize=10)
+    fig.savefig(FIG / "tvo8_alignment.png", dpi=100); plt.close(fig); print("wrote tvo8_alignment")
+
+
 def fig_pair(a="perp", b="full", seed=0):
     """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
     physical TV; both trajectories overlaid; explained variance and off-plane distance."""
@@ -325,6 +358,8 @@ if __name__ == "__main__":
         fig_own(["nll", "full", "perp"] + new, name="tvi9_own_pca_inverse_symmetric")
     for k, v in T.items():
         print(k, " | ".join(f"{it}: nll {r['nll']:.3f} can {r['canonical_tv']:.3f} soft {r['soft_tv']:.3f} C {r['self_kl']:.3f} okl {r.get('okl', float('nan')):.3f}" for it, r in v.items()))
+    if (O / "oracle_kl_alignment.json").exists():
+        fig_alignment()
     if (O / "runs/ofull/seed=0/done.json").exists():
         fig_training(E, arms=("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo1_training",
                      title="ORACLE teacher (fixed exact ground-truth transitions, fixed clone correspondence): trajectories and gradient interaction. NLL baseline reused. Seed 0 thick, seeds 1-2 thin.")
