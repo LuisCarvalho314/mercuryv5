@@ -253,6 +253,84 @@ def fig_joint_oracle(seed=0, name="tvo9_joint_oracle_ema", extra=None, tag=""):
     fig.savefig(FIG / f"{name}.png", dpi=90); plt.close(fig); print("wrote", name)
 
 
+OBJ_STYLE = {"nll": ("NLL: n", "#257de0", ":", "^"), "full": ("EMA full JEPA: n + l", "#8a8a8a", "--", "s"), "ofull": ("ORACLE full: n + l", "#191919", "-", "o")}
+
+
+def fig_objective_planes(refs=(0, 100, 250, 500, 5000)):
+    """Objective-defined planes (scripts/jax_objective_plane.py): e1 = dominant eigenvector of E[g_n g_n^T], e2 = dominant
+    eigenvector of E[g_perp g_perp^T] on the complement of e1, from gradients at isotropic perturbations of the NLL
+    trajectory's reference checkpoint (oracle latent target, no relabelling). Same half-width on every plane; contour
+    levels shared per column. Trajectories projected (not used to build the axes); star = reference point (origin)."""
+    from matplotlib.colors import BoundaryNorm
+    D0 = O / "objective_plane"
+    Ds = {r: np.load(D0 / f"objective_plane_it{r}.npz") for r in refs if (D0 / f"objective_plane_it{r}.npz").exists()}
+    J = json.loads((D0 / "objective_planes.json").read_text())
+    keys = [("nll", "observation NLL", "magma_r", True), ("okl", "oracle-conditioned latent KL", "magma_r", True), ("C", "intrinsic consistency C", "magma_r", True),
+            ("tv", "physical TV (soft)", "viridis", False), ("can", "physical TV (canonical; stepwise)", "viridis", False)]
+    keys = [k for k in keys if all(k[0] in D.files for D in Ds.values())]
+    lev = {}
+    for k, _, _, log in keys:
+        allv = np.concatenate([D[k].ravel() for D in Ds.values()] + ([D["tv"].ravel() for D in Ds.values()] if k == "can" else []))
+        lo, hi = np.quantile(allv, .01), np.quantile(allv, .97); lev[k] = np.geomspace(max(lo, 1e-4), hi, 24) if log else np.linspace(lo, hi, 24)
+    if "can" in lev:
+        lev["tv"] = lev["can"]
+    fig, axs = plt.subplots(len(Ds), len(keys) + 1, figsize=(5.0 * len(keys) + 4.5, 4.8 * len(Ds)), layout="constrained", squeeze=False,
+                            gridspec_kw=dict(width_ratios=[1] * len(keys) + [.8]))
+    for r_, (ref, D) in enumerate(Ds.items()):
+        g = D["grid"]; e = J[str(ref)]["energy"]
+        for col, (k, t, cm, _) in enumerate(keys):
+            ax = axs[r_, col]; V = D[k]; L = lev[k]
+            cf = ax.contourf(g, g, V.T, levels=L, cmap=cm, norm=BoundaryNorm(L, 256, extend="both"), extend="both")
+            ax.contour(g, g, V.T, levels=L[::2], colors="w", linewidths=.3, alpha=.5)
+            if k != "can":
+                h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
+                ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.4, width=.0022, scale=38)
+            for arm, (lab, c, ls, mk) in OBJ_STYLE.items():
+                P = D[f"xy_{arm}_{ref}"]; its = list(D[f"its_{arm}"])
+                ax.plot(P[:, 0], P[:, 1], "-", color="w", lw=3); ax.plot(P[:, 0], P[:, 1], ls, color=c, lw=1.7, label=lab)
+                ax.scatter(P[:, 0], P[:, 1], s=9, color=c, edgecolor="w", lw=.3, zorder=5, marker=mk)
+                for it, pnt in zip(its, P):
+                    if it in (250, 500, 1000, 5000):
+                        ax.annotate(str(it), pnt, xytext=(3, 3), textcoords="offset points", fontsize=6, color="w")
+            ax.plot(0, 0, "*", color="#ffd43b", ms=12, mec="k", zorder=7)
+            ax.set_xlim(g[0], g[-1]); ax.set_ylim(g[0], g[-1]); ax.set_aspect("equal")
+            ax.set_xlabel("e1: dominant NLL-gradient direction"); ax.set_ylabel("e2: dominant transverse-latent direction")
+            ax.set_title(f"ref it {ref}: {t}" if col else f"ref it {ref}: {t}\nC_n on e1 {e['C_n_e1']:.0%}, C_perp on plane {e['C_perp_plane']:.0%}", fontsize=8.5)
+            if r_ == len(Ds) - 1:
+                cb = fig.colorbar(cf, ax=axs[:, col], shrink=.6, location="bottom", format="%.3g", label=t, aspect=40); cb.set_ticks(L[::5])
+        axs[r_, 0].legend(fontsize=6.5, loc="upper left")
+        ax = axs[r_, -1]
+        for arm, (lab, c, ls, _) in OBJ_STYLE.items():
+            ax.plot(D[f"its_{arm}"], D[f"off_{arm}_{ref}"], ls, color=c, lw=1.8, label=lab.split(":")[0])
+        ax.axvline(max(ref, 1), color="#ffd43b", lw=1); ax.set_xscale("symlog", linthresh=10); ax.set_xlim(0, 5000); ax.set_xlabel("iteration"); ax.set_ylabel("distance from the plane")
+        tr = J[str(ref)]["traj"]; ax.set_title("off-plane distance; variance in plane " + " / ".join(f"{tr[a]['var_captured']:.0%}" for a in OBJ_STYLE), fontsize=8)
+        ax.legend(fontsize=6.5)
+    fig.suptitle("Objective-defined planes through the NLL trajectory's checkpoints (axes from gradient second moments at isotropic perturbations, radii 10/30/60; "
+                 "oracle latent target; no relabelling; trajectories only projected). Identical axes and shared contour levels per column; star = reference point.", fontsize=10)
+    fig.savefig(FIG / "tvo12_objective_planes.png", dpi=85); plt.close(fig); print("wrote tvo12_objective_planes")
+
+
+def fig_objective_diagnostics():
+    J = json.loads((O / "objective_plane" / "objective_planes.json").read_text()); refs = J["refs"]; x = np.arange(len(refs))
+    fig, axs = plt.subplots(1, 4, figsize=(21, 4.8), layout="constrained")
+    for k, lab, st in (("C_n_e1", "C_n energy on e1", "-o"), ("C_n_plane", "C_n energy on plane", "--o"), ("C_perp_e2", "C_perp energy on e2", "-s"), ("C_perp_plane", "C_perp energy on plane", "--s")):
+        axs[0].plot(x, [J[str(r)]["energy"][k] for r in refs], st, label=lab)
+    axs[0].set_title("captured gradient energy (fraction of the trace)"); axs[0].set_ylim(0, 1.02)
+    for arm, (lab, c, ls, mk) in OBJ_STYLE.items():
+        axs[1].plot(x, [J[str(r)]["traj"][arm]["var_captured"] for r in refs], ls, marker=mk, color=c, label=lab)
+        axs[2].plot(x, [J[str(r)]["traj"][arm]["off_mean"] for r in refs], ls, marker=mk, color=c, label=lab + " (mean)")
+        axs[2].plot(x, [J[str(r)]["traj"][arm]["off_max"] for r in refs], mk, color=c, mfc="none", ms=7)
+    axs[1].set_title("trajectory variance captured by the plane"); axs[1].set_ylim(0, 1.02)
+    axs[2].set_title("distance from the plane (line: mean; open marker: max)")
+    for rad in J["radii"]:
+        axs[3].plot(x, [max(J[str(r)]["radius"][str(rad)]["principal_angles_deg"]) for r in refs], "-o", label=f"radius {rad:g} only")
+    axs[3].set_title("radius sensitivity: largest principal angle\nbetween the single-radius plane and the pooled plane (deg)")
+    for ax in axs:
+        ax.set_xticks(x); ax.set_xticklabels([f"ref {r}" for r in refs]); ax.legend(fontsize=7)
+    fig.suptitle(f"Objective-defined planes: {J['n_per_radius']} isotropic perturbations per radius {J['radii']} around each NLL-trajectory reference; gradient SVD axes", fontsize=10)
+    fig.savefig(FIG / "tvo13_objective_plane_diagnostics.png", dpi=105); plt.close(fig); print("wrote tvo13_objective_plane_diagnostics")
+
+
 def fig_pair(a="perp", b="full", seed=0):
     """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
     physical TV; both trajectories overlaid; explained variance and off-plane distance."""
@@ -424,6 +502,8 @@ if __name__ == "__main__":
         fig_training(E, arms=("nll", "ofull", "operp", "oiperp", "osym", "olat"), name="tvo1_training",
                      title="ORACLE teacher (fixed exact ground-truth transitions, fixed clone correspondence): trajectories and gradient interaction. NLL baseline reused. Seed 0 thick, seeds 1-2 thin.")
         fig_vs_ema(E)
+        if (O / "objective_plane" / "objective_plane_it5000.npz").exists():
+            fig_objective_planes(); fig_objective_diagnostics()
         if (O / "pca_full_ofull_s0.npz").exists():
             fig_joint_oracle()
         if (O / "pca_full_ofull_nll_s0.npz").exists():
