@@ -460,6 +460,103 @@ def stage_direct(args):
         print(run, it, " ".join(f"{k_}={v:.1f}s" for k_, v in tm.items()), f"total {time.perf_counter() - t_all:.0f}s", flush=True)
 
 
+class JLand:
+    """Jacobian-derived planes (matrix-free) and exact loss / physical-TV surfaces on them, one checkpoint at a time."""
+
+    def __init__(self, run, pen=100.):
+        import jax_landscape_projection as lp_
+        self.Mo = Mo = Model(run); self.run = run; self.pen = pen
+        self.jax, self.jnp = jax, jnp = Mo.jax, Mo.jnp; self.Qj = jnp.asarray(Mo.Q); self.Pj = Pj = lp_.Proj(); self.C = gd.Ctx(run)
+        xs = jnp.asarray(np.asarray(Mo.x[1:]))
+
+        def losses(W, q, lq):
+            lp, _, la = Mo.outputs(W, False)
+            nll = -jnp.take_along_axis(lp, xs[:, None], 1).mean()
+            lat = jnp.sum(jnp.where(q > 0, q * (lq - jnp.where(q > 0, la, 0.)), 0.), -1).mean()
+            return nll, lat, Pj._soft(W, frozen=False)[0]
+        self._grid = jax.jit(jax.vmap(losses, in_axes=(0, None, None)))
+
+    def directions(self, it, v0=None, tol=1e-7):
+        from scipy.sparse.linalg import LinearOperator, eigsh
+        jax, jnp, Mo, Qj = self.jax, self.jnp, self.Mo, self.Qj; t0 = time.perf_counter(); n = Mo.n; L = Mo.L
+        Cd = gd.ckpt(self.run, it); W0 = jnp.asarray(Cd["W"]); lq = np.asarray(self.C.teacher_target(self.run, it))
+        Wz = lambda z: W0 + (Qj @ z).reshape(W0.shape)                                   # noqa: E731
+        (lp, lpi, la), jv = jax.linearize(lambda z: Mo.outputs(Wz(z), False), jnp.zeros(n)); vt = jax.linear_transpose(jv, jnp.zeros(n))
+        p, al = jnp.exp(lp), jnp.exp(la); ok = al > 0; Z = (jnp.zeros_like(lp), jnp.zeros_like(lpi), jnp.zeros_like(la))
+        def dyn(z):
+            tv, ex = self.Pj._soft(Wz(z), frozen=False); return ex["P"], tv
+        (P0, tv0), dj = jax.linearize(dyn, jnp.zeros(n))
+        dt = jax.linear_transpose(dj, jnp.zeros(n)); wP = jnp.asarray(self.Pj.w)[..., None]
+        M = lambda s_, d: s_ * d - s_ * jnp.sum(s_ * d, -1, keepdims=True)                 # noqa: E731
+
+        @jax.jit
+        def op(v, co, ca, cd):                                   # (ca F_alpha + co F_obs + cd F_dyn) v
+            dlp, _, dla = jv(v); dP, _ = dj(v)
+            r = vt((co * M(p, dlp) / L, Z[1], ca * jnp.where(ok, M(al, jnp.where(ok, dla, 0.)), 0.) / L))[0]
+            return r + cd * dt((wP * dP, jnp.zeros(())))[0]
+        nmv = [0]
+
+        def top(co, ca, cd, start):
+            def mv(v):
+                nmv[0] += 1; return np.asarray(op(jnp.asarray(v.ravel()), co, ca, cd))
+            w, V = eigsh(LinearOperator((n, n), matvec=mv, dtype=float), k=1, which="LA", tol=tol, v0=start, ncv=40)
+            return float(w[0]), V[:, 0]
+        st = lambda k: None if v0 is None else v0[k]                                       # noqa: E731
+        lo, uo = top(1., 0., 0., st("obs")); la_, ua = top(0., 1., 0., st("alpha")); ld, ud = top(0., 0., 1., st("dyn"))
+        c1 = self.pen * la_ / lo; c2 = self.pen * ld / lo
+        _, uh = top(-c1, 1., 0., st("lat_hidden")); _, uq = top(-c2, 0., 1., st("dyn_hidden"))
+        gn = np.asarray(vt((-jax.nn.one_hot(np.asarray(Mo.x[1:]), Mo.n_sym) / L, Z[1], Z[2]))[0])
+        q = np.exp(lq)[1:]; gl = np.asarray(vt((Z[0], Z[1], jnp.asarray(np.where(q > 0, -q, 0.) / L)))[0])
+        D = dict(obs=uo, alpha=ua, dyn=ud, lat_hidden=uh, dyn_hidden=uq)
+        D["obs"] *= -np.sign(gn @ D["obs"]) or 1.; D["alpha"] *= -np.sign(gl @ D["alpha"]) or 1.
+        D["dyn"] *= -np.sign(gn @ D["dyn"]) or 1.; D["lat_hidden"] *= -np.sign(gl @ D["lat_hidden"]) or 1.
+        D["dyn_hidden"] *= -np.sign(gl @ D["dyn_hidden"]) or 1.
+        qf = {}
+        for k, v in D.items():
+            qf[k] = dict(obs=float(v @ np.asarray(op(jnp.asarray(v), 1., 0., 0.))), alpha=float(v @ np.asarray(op(jnp.asarray(v), 0., 1., 0.))),
+                         dyn=float(v @ np.asarray(op(jnp.asarray(v), 0., 0., 1.))))
+        info = dict(lam=dict(obs=lo, alpha=la_, dyn=ld), quad=qf, penalty=dict(lat=c1, dyn=c2), matvecs=nmv[0],
+                    seconds=time.perf_counter() - t0)
+        return D, info, (W0, q, lq[1:], gn, gl)
+
+    def grid(self, W0, v1, v2, q, lq, radius, res, chunk=16):
+        jnp = self.jnp; g = np.linspace(-radius, radius, res); A, B = np.meshgrid(g, g, indexing="ij")
+        d1 = np.asarray((self.Mo.Q @ v1).reshape(W0.shape)); d2 = np.asarray((self.Mo.Q @ v2).reshape(W0.shape))
+        Ws = np.asarray(W0)[None] + A.ravel()[:, None, None, None] * d1[None] + B.ravel()[:, None, None, None] * d2[None]
+        out = [[], [], []]
+        for s in range(0, len(Ws), chunk):
+            r = self._grid(jnp.asarray(Ws[s:s + chunk]), jnp.asarray(q), jnp.asarray(lq))
+            for o, v in zip(out, r):
+                o.append(np.asarray(v))
+        nll, lat, tv = (np.concatenate(o).reshape(A.shape) for o in out)
+        return dict(a=g, nll=nll, lat=lat, jepa=nll + lat, tv=tv)
+
+
+def stage_jland(args):
+    """Per checkpoint: matrix-free top directions of F_obs, F_alpha, F_dyn and of the observation-penalised F_alpha - c F_obs
+    (latent-visible, observation-insensitive) and F_dyn - c F_obs; exact NLL / latent KL (teacher fixed at the checkpoint) /
+    JEPA / soft-TV surfaces on the planes (obs, lat_hidden) [primary] and (obs, dyn_hidden)."""
+    J = JLand(args.run, pen=args.pen); its = ev.its_of(args.run) if not args.its else args.its
+    out = OUT / "jland" / args.run; out.mkdir(parents=True, exist_ok=True); prev = None
+    for it in its:
+        f = out / f"it={it}.npz"
+        if f.exists() and not args.force:
+            continue
+        D, info, (W0, q, lq, gn, gl) = J.directions(it, prev, tol=args.tol); prev = D; t0 = time.perf_counter()
+        res = {}
+        for pname, (k1, k2) in (("lat", ("obs", "lat_hidden")), ("dyn", ("obs", "dyn_hidden"))):
+            v1 = D[k1]; v2 = D[k2] - (D[k2] @ v1) * v1; v2 /= np.linalg.norm(v2)
+            info[f"cos_{pname}"] = float(D[k2] @ v1)
+            for r in args.radii:
+                G = J.grid(W0, v1, v2, q, lq, r, args.res)
+                res.update({f"{pname}_r{r:g}_{k}": v for k, v in G.items()})
+                res[f"{pname}_r{r:g}_grad_nll"] = np.array([gn @ v1, gn @ v2]); res[f"{pname}_r{r:g}_grad_lat"] = np.array([gl @ v1, gl @ v2])
+        info["grid_seconds"] = time.perf_counter() - t0
+        np.savez_compressed(f, **res, **{f"dir_{k}": v for k, v in D.items()}, info=json.dumps(info))
+        print(args.run, it, f"dirs {info['seconds']:.0f}s ({info['matvecs']} matvecs) grids {info['grid_seconds']:.0f}s",
+              {k: {a: f"{b:.2e}" for a, b in v.items()} for k, v in info["quad"].items() if k in ("obs", "lat_hidden", "dyn_hidden")}, flush=True)
+
+
 def band_slices(w):
     m = w.max(); idx = np.arange(len(w))
     return {"top(>1e-2)": idx[w > 1e-2 * m], "mid(1e-2..1e-5)": idx[(w <= 1e-2 * m) & (w > 1e-5 * m)],
@@ -469,8 +566,10 @@ def band_slices(w):
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--stage", required=True); p.add_argument("--tag", default="jepa_seed=0_it=500")
     p.add_argument("--B", type=int, default=96); p.add_argument("--run"); p.add_argument("--tT", type=float, default=1e-10); p.add_argument("--m", type=int, default=40)
+    p.add_argument("--pen", type=float, default=100.); p.add_argument("--radii", type=float, nargs="+", default=[3.]); p.add_argument("--res", type=int, default=31)
+    p.add_argument("--its", type=int, nargs="*"); p.add_argument("--force", action="store_true"); p.add_argument("--tol", type=float, default=1e-4)
     a = p.parse_args(); OUT.mkdir(parents=True, exist_ok=True)
-    {"probe": stage_probe, "fisher": stage_fisher, "evolve": stage_evolve, "direct": stage_direct}[a.stage](a)
+    {"probe": stage_probe, "fisher": stage_fisher, "evolve": stage_evolve, "direct": stage_direct, "jland": stage_jland}[a.stage](a)
 
 
 if __name__ == "__main__":
