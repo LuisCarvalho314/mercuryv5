@@ -346,8 +346,34 @@ improves the model is a separate question, measured by soft-TV improvement (P3).
      means the optimiser moves along directions of nearly cancelling Fisher and residual curvature.
    - The latent-side residual changes sign along the latent gradient around 500-2000, so total curvature there exceeds
      the Fisher term.
-   - The dense spectra for JEPA at 500 (running) will say whether these directions coincide with the null space of
-     F_obs; the other five dense checkpoints have not been launched.
+5. **Dense eigenspaces, JEPA at 500** (`jacobian/jepa_seed=0_it=500/summary.json`; 30 min; the residual R matches an
+   independent HVP to 1e-15).
+   - **The insensitivity is not trivial degeneracy:** no transition row is unvisited, no visited entry is saturated,
+     and the transition Fisher has full rank.
+   - **Ranks:**
+     - observation Fisher: 2325 of 6240 eigenvalues above 1e-8 of the maximum (effective rank 121);
+     - same Fisher with the filter state frozen (instantaneous): 1280;
+     - filtered-latent Fisher: 1990;
+     - predictive-latent Fisher: full rank.
+   - Propagating the filter therefore adds about 1000 observation-visible directions beyond the instantaneous ones.
+   - **Observation-invisible but latent-visible directions exist in quantity.** 4658 whitened directions have
+     observation visibility below 1e-3 per unit transition change. Of these:
+     - 1247 have latent visibility above 1e-3;
+     - 319 above 0.1;
+     - 29 above 1.
+   - These directions are what latent prediction can access and observation prediction cannot, at this checkpoint.
+   - The most hidden direction barely moves the physical dynamics: soft-TV derivative 4e-6, against 5e-3 along the NLL
+     gradient. Hidden does not mean physically relevant.
+   - **Negative curvature:**
+     - H_NLL has 370 negative eigenvalues.
+     - Across its 20 most negative eigendirections the residual dominates: R_obs = -3.1e-4 against F_obs = 3.4e-5.
+     - These directions are observation-weak but latent-visible (F_alpha = 1.2e-3), so the NLL saddle directions lie
+       where latent prediction has leverage.
+     - The null space of F_obs overlaps the weak-|lambda| subspace of H_NLL at 0.91, against 0.63 by chance: enriched,
+       but not identical.
+   - **The remaining five dense checkpoints have not been run.** The directional analysis already covers every
+     checkpoint qualitatively. Additional value would come only from tracking how the number of hidden but
+     latent-visible directions evolves; JEPA 5000 and NLL 500 would be the informative pair, at about 30 min each.
 
 **Not claimed.**
 - None of the regime changes seen in the phase diagrams has been shown to be a bifurcation. They are trajectories of
