@@ -143,7 +143,7 @@ def build(P, W_):
         tot = M.sum()
         return M.max(1).sum() / tot, M.max(0).sum() / tot
 
-    tau = 2 ** (-1 / float(P["half_life"]))
+    tau = jd.ema_tau(P)
 
     def cheap(W, teacher):
         _, log_q, _ = smooth(jnp.log(teacher), x, a)
@@ -249,8 +249,11 @@ def main():
 
     def save(it):
         mu, nu = state[0].mu["W"], state[0].nu["W"]
-        np.savez(out / f"iteration={it}.npz", W=np.asarray(params["W"]), teacher=np.asarray(teacher), adam_mu=np.asarray(mu),
-                 adam_nu=np.asarray(nu), adam_count=np.asarray(state[0].count))
+        tmp = out / f".iteration={it}.npz.tmp"                     # atomic: downstream jobs start on file appearance
+        with open(tmp, "wb") as fh:
+            np.savez(fh, W=np.asarray(params["W"]), teacher=np.asarray(teacher), adam_mu=np.asarray(mu),
+                     adam_nu=np.asarray(nu), adam_count=np.asarray(state[0].count))
+        tmp.replace(out / f"iteration={it}.npz")
 
     log = (out / "history.jsonl").open("w"); dlog = (out / "diagnostics.jsonl").open("w")
     t_opt = t_diag = 0.

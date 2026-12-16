@@ -33,7 +33,8 @@ import jax_landscape_projection as lp_  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "results/diagnostics/transverse_intervention_l23"
-ARMS = ("nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "symc", "ofull", "operp", "oiperp", "osym", "olat")
+ARMS = ("nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat", "sym", "symc", "ofull", "operp", "oiperp", "osym", "olat",
+        "ema000", "ema010", "ema025", "ema050", "ema090")      # EMA-coefficient sweep (scripts/jax_ema_sweep.py link)
 
 
 def run_dir(arm, seed):
@@ -55,7 +56,7 @@ def stage_ckpt(args):
         P = dict(np.load(jl.MECH / "problems" / f"nll_seed={seed}.npz")); nll, latent, smooth = jh.objectives(P)
         sc = jax.jit(lambda W: (lambda lT: (nll(lT), latent(lT, jax.lax.stop_gradient(smooth(lT)[1]))))(jax.nn.log_softmax(W, -1)))
         gnll = jax.jit(jax.grad(lambda W: nll(jax.nn.log_softmax(W, -1))))
-        for arm in ARMS:
+        for arm in (args.arms or ARMS):
             d = run_dir(arm, seed); key = f"{arm}|{seed}"
             if not (d / "done.json").exists() or (key in res and not args.force):
                 continue
@@ -139,7 +140,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--stage", choices=["ckpt", "fd", "rates"], required=True)
     p.add_argument("--seeds", type=int, nargs="*", default=[0, 1, 2])
-    p.add_argument("--force", action="store_true")
+    p.add_argument("--force", action="store_true"); p.add_argument("--arms", nargs="*")
     p.add_argument("--its", type=int, nargs="*", default=[150, 250, 500, 750, 1000])
     p.add_argument("--eps", type=float, nargs="*", default=[1., 3.])
     p.add_argument("--n-random", type=int, default=6)

@@ -44,7 +44,8 @@ ARMS = ("nll", "full", "ofull")
 PERM_ITS = (50, 75, 100, 150, 200, 250, 500, 750, 1000, 5000)
 N_CTRL = 64
 OUT = te.OUT / "clone_perm"
-LANCZOS = {"nll": "nll", "full": "jepa"}
+LANCZOS = {"nll": "nll", "full": "jepa", **{f"ema{b}": f"ema{b}" for b in ("000", "010", "025", "050", "090")}}   # arm -> Lanczos run name
+HKIND = {"nll": "nll"}                                                                                 # Hessian kind (default jepa)
 
 
 class Ctx:
@@ -77,7 +78,9 @@ def stage_track(a):
     from scipy.optimize import linear_sum_assignment  # noqa: F401
     import jax_landscape_guidance as gd
     X = Ctx(); jax, jnp = X.jax, X.jnp; res = {}
-    for arm in ARMS:
+    if (OUT / "track.json").exists():
+        res = json.loads((OUT / "track.json").read_text())
+    for arm in a.arms:
         d = te.run_dir(arm, 0); its = te.its_of(d); Z = []; rows = []
         H = {r["iteration"]: r for r in map(json.loads, (te.OUT / "runs" / arm / "seed=0" / "history.jsonl").open())}
         prev = None
@@ -93,7 +96,7 @@ def stage_track(a):
                 ch = np.flatnonzero(pi != prev); sw = [(int(i), int(j)) for i, j in combinations(ch, 2) if pi[i] == prev[j] and pi[j] == prev[i]]
                 row.update(changed=int(len(ch)), swaps=sw, changed_clones=ch.tolist())
             if arm in LANCZOS:
-                Lz = np.load(ev.EVO / "lanczos" / f"{LANCZOS[arm]}_seed=0_it={it}.npz"); k = LANCZOS[arm]
+                Lz = np.load(ev.EVO / "lanczos" / f"{LANCZOS[arm]}_seed=0_it={it}.npz"); k = HKIND.get(arm, "jepa")
                 row.update(lam_min=float(Lz[f"{k}_neg_lam"][0]), lam_max=float(Lz[f"{k}_top_lam"][0]), lam_min_nll=float(Lz["nll_neg_lam"][0]),
                            n_neg_sig=int((Lz[f"{k}_neg_lam"] < -1e-3 * Lz[f"{k}_top_lam"][0]).sum()))
             rows.append(row); prev = pi
@@ -149,7 +152,7 @@ def stage_perm(a):
                        ray_arm=dict(perm=ray(D, "arm").tolist(), iso=ray(iso, "arm").tolist(), sup=ray(sup, "arm").tolist()))
             if arm in LANCZOS:
                 Lz = np.load(ev.EVO / "lanczos" / f"{LANCZOS[arm]}_seed=0_it={it}.npz"); ov = {}
-                for nm in {f"{LANCZOS[arm]}_neg", f"{LANCZOS[arm]}_top", "nll_neg", "nll_top"}:
+                for nm in {f"{HKIND.get(arm, 'jepa')}_neg", f"{HKIND.get(arm, 'jepa')}_top", "nll_neg", "nll_top"}:
                     V = np.linalg.qr(Lz[f"{nm}_V"].astype(np.float64))[0]
                     fr = lambda A: (((A @ V) ** 2).sum(1) / (A ** 2).sum(1)).tolist()                     # noqa: E731
                     ov[nm] = dict(perm=fr(D), iso=fr(iso), sup=fr(sup), lam=Lz[f"{nm}_lam"].tolist())
@@ -184,7 +187,7 @@ def stage_perm(a):
             rp, rs, ri = np.array(row["ray_arm"]["perm"]), np.array(row["ray_arm"]["sup"]), np.array(row["ray_arm"]["iso"])
             bar = [max(p_["nll"]) - max(p_["nll"][0], p_["nll"][-1]) for p_ in paths]
             print(arm, it, f"|d| med {np.median(nd):.2f} | Rayleigh(arm) perm med {np.median(rp):+.2e} neg-frac {np.mean(rp < 0):.2f} | sup med {np.median(rs):+.2e} neg-frac {np.mean(rs < 0):.2f}"
-                  f" | iso med {np.median(ri):+.2e} | ov neg " + (f"{np.mean(row['overlap'][LANCZOS[arm] + '_neg']['perm']):.4f} vs sup {np.mean(row['overlap'][LANCZOS[arm] + '_neg']['sup']):.4f}" if 'overlap' in row else "-")
+                  f" | iso med {np.median(ri):+.2e} | ov neg " + (f"{np.mean(row['overlap'][HKIND.get(arm, 'jepa') + '_neg']['perm']):.4f} vs sup {np.mean(row['overlap'][HKIND.get(arm, 'jepa') + '_neg']['sup']):.4f}" if 'overlap' in row else "-")
                   + f" | next swaps {len(sw)} | NLL barrier max {max(bar):.3f}", f"{time.perf_counter() - t0:.0f}s", flush=True)
 
 

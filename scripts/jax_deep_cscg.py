@@ -209,6 +209,12 @@ def composer_nll(P):
 
 
 # =========================================================================== training
+def ema_tau(P):
+    """EMA teacher coefficient: explicit `ema_beta` (sweep problems; 0 = teacher is the current student, no averaging)
+    if present, else 2^(-1 / half_life)."""
+    return float(P["ema_beta"]) if "ema_beta" in P else 2 ** (-1 / float(P["half_life"]))
+
+
 def make_step(P):
     """The training step shared by train() and the mechanism diagnostics (scripts/jax_jepa_mechanism.py): returns
     (params, opt, loss_fn, update, jepa, tau, frozen). update(params, state, teacher) is the ONE Adam iteration."""
@@ -240,7 +246,7 @@ def make_step(P):
         lf = mono_nll(P)
         loss_fn = lambda p, aux: lf(p)                                       # noqa: E731
     jepa = kind == "mono_jepa"
-    tau = 2 ** (-1 / float(P["half_life"])) if jepa else 0.
+    tau = ema_tau(P) if jepa else 0.
 
     def update(params, state, teacher):
         aux_in = jnp.log(teacher) if jepa else None

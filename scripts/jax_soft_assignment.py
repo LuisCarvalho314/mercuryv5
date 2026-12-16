@@ -66,7 +66,7 @@ def turning(E):
     return out + [None]
 
 
-def main():
+def stage_arms(arms):
     jax = jl.jd.setup(); import jax.numpy as jnp
     Or = jo.Oracle(0); Q = jg.Qmat(); co = Or.clone_obs
     D = np.load(ev.EVO / "train_positions.npz"); pos, sym = D["pos"][1:], D["sym_of_pos"]; Tn = len(pos)
@@ -97,12 +97,14 @@ def main():
     def G(J):
         R = np.sqrt(J); return R.T @ R
     Jtrue = joint(Or.lT); Gtrue = G(Jtrue); It, _, _, _ = stats(Jtrue)
-    E = json.loads((te.OUT / "eval.json").read_text()); TR = json.loads((te.OUT / "clone_perm" / "track.json").read_text())
-    res = dict(H_S_given_X=H_SX, true_model=dict(I=It), arms={}); store = {}
-    for arm in ARMS:
+    E = json.loads((te.OUT / "eval.json").read_text()); TR = json.loads((te.OUT / "clone_perm" / "track.json").read_text()) if (te.OUT / "clone_perm" / "track.json").exists() else {}
+    (OUT / "arms").mkdir(parents=True, exist_ok=True)
+    (OUT / "meta.json").write_text(json.dumps(dict(H_S_given_X=H_SX, true_model=dict(I=It), mask=mask.tolist(), joint_true=np.sqrt(Jtrue)[mask].tolist())))
+    for arm in arms:
+        res = dict(arms={}); store = {}
         d = te.run_dir(arm, 0); its = te.its_of(d)
         H = {r["iteration"]: r for r in map(json.loads, (te.OUT / "runs" / arm / "seed=0" / "history.jsonl").open())}
-        ev_ = {r["iteration"]: r for r in E[f"{arm}|0"]}; tr = {r["iteration"]: r for r in TR[arm]}
+        ev_ = {r["iteration"]: r for r in E[f"{arm}|0"]}; tr = {r["iteration"]: r for r in TR.get(arm, [])}
         Js, Z, Zs, rows = [], [], [], []
         for it in its:
             W = np.load(d / f"iteration={it}.npz")["W"]; J = joint(W); Js.append(J)
@@ -113,7 +115,7 @@ def main():
                              dist_G_true=float(np.linalg.norm(G(J) - Gtrue)), c=H.get(it, {}).get("c"),
                              lat_over_nll=(H[it]["g_l"] / H[it]["g_n"]) if it in H and H[it]["g_n"] > 0 else None,
                              canonical_tv=ev_[it]["canonical_tv"], soft_tv=ev_[it]["soft_tv"], nll=ev_[it]["nll"],
-                             lam_min=tr[it].get("lam_min"), lam_max=tr[it].get("lam_max"), turn_param_deg=tr[it].get("turn_deg")))
+                             lam_min=tr.get(it, {}).get("lam_min"), lam_max=tr.get(it, {}).get("lam_max"), turn_param_deg=tr.get(it, {}).get("turn_deg")))
         Js = np.stack(Js); Z = np.stack(Z); Zs = np.stack(Zs); Za = Z - Zs
         emb = np.sqrt(Js)[:, mask]                                                                  # [ckpt, 418]
         for k, r in enumerate(rows):
@@ -134,24 +136,42 @@ def main():
         r5 = rows[-1]
         print(arm, f"I/H(S|X) {rows[0]['I_norm']:.3f} -> {r5['I_norm']:.3f} | asym |z_a| {rows[0]['asym_norm']:.1f} -> {r5['asym_norm']:.1f} (disp {r5['asym_disp']:.1f}) sym disp {r5['sym_disp']:.1f}"
               f" | Hellinger tortuosity {res['arms'][arm]['hellinger_tortuosity']:.2f} | unused clones {r5['near_unused']}", flush=True)
-    # own-run and joint raw PCA of the assignment embedding
-    for arm in ARMS:
-        X = store[f"emb_{arm}"]; mu = X.mean(0); _, s, Vt = np.linalg.svd(X - mu, full_matrices=False)
-        store[f"pca_{arm}"] = (X - mu) @ Vt[:2].T; res["arms"][arm]["pca_evr"] = (s ** 2 / (s ** 2).sum())[:3].tolist()
-    X = np.concatenate([store[f"emb_{a}"] for a in ARMS]); w = np.concatenate([np.full(len(store[f"emb_{a}"]), 1 / len(store[f"emb_{a}"])) for a in ARMS]); w /= w.sum()
-    mu = w @ X; _, s, Vt = np.linalg.svd((X - mu) * np.sqrt(w)[:, None], full_matrices=False)
-    for a in ARMS:
-        store[f"joint_{a}"] = (store[f"emb_{a}"] - mu) @ Vt[:2].T
-    store["joint_true"] = ((np.sqrt(Jtrue)[mask]) - mu) @ Vt[:2].T; res["joint_evr"] = (s ** 2 / (s ** 2).sum())[:3].tolist()
-    # permutation-invariant functional distances between arms at matched checkpoints
-    its = store["its_nll"]; res["cross"] = {f"{a}|{b}": [float(np.linalg.norm(store[f"G_{a}"][k] - store[f"G_{b}"][k])) for k in range(len(its))]
-                                          for a, b in (("nll", "full"), ("nll", "ofull"), ("full", "ofull"))}
-    OUT.mkdir(parents=True, exist_ok=True); (OUT / "soft.json").write_text(json.dumps(res))
-    np.savez_compressed(OUT / "soft.npz", **{k: v for k, v in store.items() if not k.startswith("G_")})
-    print("true model I/H(S|X)", round(It / H_SX, 3), "| joint assignment PCA evr", np.round(res["joint_evr"], 3).tolist())
-    for k, v in res["cross"].items():
-        print(k, "G-distance at 0/100/250/500/1000/5000:", [round(v[list(its).index(i)], 3) for i in (0, 100, 250, 500, 1000, 5000)])
+        X = store[f"emb_{arm}"]; mu = X.mean(0); _, sv, Vt = np.linalg.svd(X - mu, full_matrices=False)
+        store[f"pca_{arm}"] = (X - mu) @ Vt[:2].T; res["arms"][arm]["pca_evr"] = (sv ** 2 / (sv ** 2).sum())[:3].tolist()
+        (OUT / "arms" / f"{arm}.json").write_text(json.dumps(res["arms"][arm])); np.savez_compressed(OUT / "arms" / f"{arm}.npz", **store)
 
+
+def stage_merge():
+    """Cross-arm quantities over every arm with a per-arm result: joint raw-label PCA of sqrt J and the
+    permutation-invariant kernel distances |G_A - G_B|_F at matched checkpoints."""
+    meta = json.loads((OUT / "meta.json").read_text()); mask = np.array(meta["mask"])
+    arms = [a for a in ("nll", "full", "ofull", "ema000", "ema010", "ema025", "ema050", "ema090") if (OUT / "arms" / f"{a}.json").exists()]
+    res = dict(H_S_given_X=meta["H_S_given_X"], true_model=meta["true_model"], arms={a: json.loads((OUT / "arms" / f"{a}.json").read_text()) for a in arms})
+    S = {a: dict(np.load(OUT / "arms" / f"{a}.npz")) for a in arms}; store = {}
+    for a in arms:
+        store[f"emb_{a}"], store[f"its_{a}"], store[f"pca_{a}"] = S[a][f"emb_{a}"], S[a][f"its_{a}"], S[a][f"pca_{a}"]
+    X = np.concatenate([store[f"emb_{a}"] for a in arms]); w = np.concatenate([np.full(len(store[f"emb_{a}"]), 1 / len(store[f"emb_{a}"])) for a in arms]); w /= w.sum()
+    mu = w @ X; _, sv, Vt = np.linalg.svd((X - mu) * np.sqrt(w)[:, None], full_matrices=False)
+    for a in arms:
+        store[f"joint_{a}"] = (store[f"emb_{a}"] - mu) @ Vt[:2].T
+    store["joint_true"] = (np.array(meta["joint_true"]) - mu) @ Vt[:2].T; res["joint_evr"] = (sv ** 2 / (sv ** 2).sum())[:3].tolist(); res["joint_arms"] = arms
+    res["cross"] = {}
+    for k, a in enumerate(arms):
+        for b in arms[k + 1:]:
+            ia, ib = list(store[f"its_{a}"]), list(store[f"its_{b}"]); common = [i for i in ia if i in ib]
+            res["cross"][f"{a}|{b}"] = [float(np.linalg.norm(S[a][f"G_{a}"][ia.index(i)] - S[b][f"G_{b}"][ib.index(i)])) for i in common]
+    OUT.mkdir(parents=True, exist_ok=True); (OUT / "soft.json").write_text(json.dumps(res)); np.savez_compressed(OUT / "soft.npz", **store)
+    print("merged", arms, "| joint evr", np.round(res["joint_evr"], 3).tolist())
+
+
+def main():
+    import argparse
+    p = argparse.ArgumentParser(); p.add_argument("stage", nargs="?", default="all", choices=["all", "arms", "merge"]); p.add_argument("--arms", nargs="+", default=list(ARMS))
+    a = p.parse_args()
+    if a.stage in ("all", "arms"):
+        stage_arms(a.arms)
+    if a.stage in ("all", "merge"):
+        stage_merge()
 
 if __name__ == "__main__":
     main()

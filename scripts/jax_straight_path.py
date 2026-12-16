@@ -77,7 +77,8 @@ def main():
             c = Z[-1] - Z[0]; cn = float(np.linalg.norm(c)); seg = np.linalg.norm(np.diff(Z, axis=0), axis=1)
             half = np.r_[0, np.arange(2, len(its) - 1, 2), len(its) - 1]; seg_half = np.linalg.norm(np.diff(Z[half], axis=0), axis=1)
             hist = te.OUT / "runs" / arm / f"seed={seed}" / "history.jsonl"
-            upper = float(sum(r["adam_update"] for r in map(json.loads, hist.open()) if r["iteration"] < its[-1])) if hist.exists() else None  # steps actually applied
+            Hr = [json.loads(l_) for l_ in hist.open()] if hist.exists() else []
+            upper = float(sum(r["adam_update"] for r in Hr if r["iteration"] < its[-1])) if len(Hr) > its[-1] else None  # steps actually applied (complete per-step history only)
             prog = ((Z - Z[0]) @ c / cn ** 2).tolist(); exc = np.linalg.norm((Z - Z[0]) - np.outer(prog, c), axis=1).tolist()
             seg_cos = (np.diff(Z, axis=0) @ c / (seg * cn)).tolist()
             row = dict(its=its, chord=cn, L_ckpt=float(seg.sum()), L_ckpt_half=float(seg_half.sum()), L_steps_upper=upper,
