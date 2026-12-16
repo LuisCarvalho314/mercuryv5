@@ -8,6 +8,9 @@ Arms (identical problem, initialisation, sequence, lr 0.01, Adam b1 0.9 b2 0.999
   perp2nll   perp until --switch, then NLL (Adam state and teacher carried over)     [pulse test]
   rand       g = g_n + |g_l_perp| * unit(R projected orthogonal to g_n), R one fixed random row-centred direction
              [magnitude-matched orthogonal control]; rand2nll: rand until --switch, then NLL
+  iperp      g = g_l + g_n_perp   inverse transverse: full latent gradient + NLL component orthogonal to it
+  ipar       g = g_l + g_n_par    inverse parallel (g_n_par = (g_n.g_l / |g_l|^2) g_l, 0 if |g_l|^2 < 1e-30)
+  lat        g = g_l              conditional latent only (EMA teacher unchanged)
 with g_n = grad L_NLL, g_l = grad L_latent (teacher posterior stop-gradient, EMA teacher of the arm's own student),
 g_l_par = (g_l.g_n / |g_n|^2) g_n (0 if |g_n|^2 < 1e-30), g_l_perp = g_l - g_l_par, recomputed every step BEFORE Adam.
 Gauge: log_softmax gradients are row-centred, so the Euclidean inner product of W-gradients equals the inner product
@@ -35,7 +38,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--problems", required=True, help="dir with nll_seed=S.npz / jepa_seed=S.npz")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--arm", required=True, choices=["nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll"])
+    p.add_argument("--arm", required=True, choices=["nll", "full", "perp", "par", "perp2nll", "rand", "rand2nll", "iperp", "ipar", "lat"])
     p.add_argument("--switch", type=int, default=500)
     p.add_argument("--out", required=True)
     p.add_argument("--iterations", type=int, default=5000)
@@ -63,10 +66,17 @@ def main():
         nn = jnp.sum(gn * gn); r = R0 - jnp.where(nn > 1e-30, jnp.sum(R0 * gn) / jnp.maximum(nn, 1e-30), 0.) * gn
         return jnp.sqrt(jnp.sum(gperp * gperp)) * r / jnp.sqrt(jnp.sum(r * r))
 
+    def inverse(gn, gl):                                                   # NLL gradient split relative to the latent gradient
+        ll = jnp.sum(gl * gl); cn = jnp.where(ll > 1e-30, jnp.sum(gn * gl) / jnp.maximum(ll, 1e-30), 0.)
+        npar = cn * gl; return npar, gn - npar
+
     def make_proj(mode):
         def update(params, state, teacher):
             vals, gt, gn, gl, gpar, gperp, c = grads(params["W"], teacher)
-            g = gn + {"perp": gperp, "par": gpar, "rand": rand_comp(gn, gperp)}[mode]
+            if mode in ("iperp", "ipar", "lat"):
+                npar, nperp = inverse(gn, gl); g = gl + {"iperp": nperp, "ipar": npar, "lat": 0. * gn}[mode]
+            else:
+                g = gn + {"perp": gperp, "par": gpar, "rand": rand_comp(gn, gperp)}[mode]
             u, state = opt.update({"W": g}, state, params); params = {"W": params["W"] + u["W"]}
             teacher = tau * teacher + (1 - tau) * jax.nn.softmax(params["W"], -1)
             return params, state, teacher, vals, jnp.all(jnp.isfinite(g)), u["W"]
@@ -74,14 +84,16 @@ def main():
 
     def stats(W, teacher, state, mode):
         vals, gt, gn, gl, gpar, gperp, c = grads(W, teacher)
-        g = {"nll": gn, "full": gt, "perp": gn + gperp, "par": gn + gpar, "rand": gn + rand_comp(gn, gperp)}[mode]
+        npar, nperp = inverse(gn, gl)
+        g = {"nll": gn, "full": gt, "perp": gn + gperp, "par": gn + gpar, "rand": gn + rand_comp(gn, gperp),
+             "iperp": gl + nperp, "ipar": gl + npar, "lat": gl}[mode]
         u = opt.update({"W": g}, state, {"W": W})[0]["W"]
         nrm = lambda v: jnp.sqrt(jnp.sum(v * v))                                            # noqa: E731
         return jnp.stack([vals[1], vals[0] - vals[1], c, nrm(gn), nrm(gl), nrm(gpar), nrm(gperp), nrm(g), nrm(u)])
     KEYS = ("nll", "latent", "c", "g_n", "g_l", "g_l_par", "g_l_perp", "g_applied", "adam_update")
 
-    step = {"nll": jax.jit(upd_n), "full": jax.jit(upd_j), "perp": jax.jit(make_proj("perp")), "par": jax.jit(make_proj("par")), "rand": jax.jit(make_proj("rand"))}
-    stat = {m: jax.jit(lambda W, T, s, m=m: stats(W, T, s, m)) for m in ("nll", "full", "perp", "par", "rand")}
+    step = {"nll": jax.jit(upd_n), "full": jax.jit(upd_j), "perp": jax.jit(make_proj("perp")), "par": jax.jit(make_proj("par")), "rand": jax.jit(make_proj("rand")), **{m: jax.jit(make_proj(m)) for m in ("iperp", "ipar", "lat")}}
+    stat = {m: jax.jit(lambda W, T, s, m=m: stats(W, T, s, m)) for m in ("nll", "full", "perp", "par", "rand", "iperp", "ipar", "lat")}
     ema = jax.jit(lambda T, W: tau * T + (1 - tau) * jax.nn.softmax(W, -1))
     evals = set(jm.eval_iterations(a.iterations))
 

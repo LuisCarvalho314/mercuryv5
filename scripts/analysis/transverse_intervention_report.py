@@ -25,7 +25,9 @@ O = ROOT / "results/diagnostics/transverse_intervention_l23"; FIG = O / "figures
 MECH = ROOT / "results/diagnostics/jepa_mechanism_l23"
 ARM = {"nll": ("NLL: n", "#257de0", "-"), "full": ("full JEPA: n + l", "#191919", "-"), "perp": ("transverse: n + l_perp", "#e8590c", "-"),
        "par": ("parallel: n + l_par", "#00b894", "-"), "perp2nll": ("transverse until 500, then NLL", "#8e44ad", "--"),
-       "rand": ("control: n + |l_perp| x random orthogonal", "#999999", "-"), "rand2nll": ("control until 500, then NLL", "#999999", "--")}
+       "rand": ("control: n + |l_perp| x random orthogonal", "#999999", "-"), "rand2nll": ("control until 500, then NLL", "#999999", "--"),
+       "iperp": ("inverse transverse: l + n_perp", "#c2255c", "-"), "ipar": ("inverse parallel: l + n_par", "#1098ad", "-"),
+       "lat": ("latent only: l", "#f08c00", ":")}
 
 
 def hist(arm, seed):
@@ -55,7 +57,7 @@ def fig_training(E):
                 continue
             it = np.array([r["iteration"] for r in h])
             if key == "rel":
-                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None}[arm]
+                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None, "iperp": None, "ipar": None, "lat": None}[arm]
                 if comp is None:
                     continue
                 y = np.array([r[comp] / r["g_n"] * (r["mode"] != "nll") for r in h])
@@ -125,8 +127,8 @@ def fig_pair(a="perp", b="full", seed=0):
     """Landscapes on the joint PCA of two arms only (scripts/jax_pair_pca.py): observation NLL, intrinsic consistency C,
     physical TV; both trajectories overlaid; explained variance and off-plane distance."""
     from matplotlib.colors import BoundaryNorm
-    D = np.load(O / f"pair_{a}_{b}_s{seed}.npz"); g = D["grid"]; xy, off, grp, evr = D["xy"], D["off"], D["grp"], D["evr"]
-    its = {0: list(D["its"]), 1: list(D["its2"])}
+    D = np.load(O / f"pca_{a}_{b}_s{seed}.npz"); g = D["grid"]; xy, off, grp, evr = D["xy"], D["off"], D["grp"], D["evr"]
+    its = {k: list(D[f"its_{k}"] if f"its_{k}" in D.files else D[("its", "its2")[k]]) for k in (0, 1)}
     fig, axs = plt.subplots(1, 4, figsize=(24, 6.4), layout="constrained", gridspec_kw=dict(width_ratios=[1, 1, 1, .75]))
     for ax, k, cm, t, log in ((axs[0], "nll", "magma_r", "observation NLL", True), (axs[1], "C", "magma_r", "intrinsic latent consistency C = KL(q || alpha)", True),
                               (axs[2], "tv", "viridis", "physical TV (soft)", False)):
@@ -151,3 +153,38 @@ def fig_pair(a="perp", b="full", seed=0):
     fig.suptitle(f"Joint PCA of only the {ARM[a][0]} and {ARM[b][0]} trajectories (seed {seed}; unconstrained, equal weight per arm; new plane, not the global one). "
                  "Exact surfaces on a 41 x 41 grid; white arrows: in-plane descent fields (unit length).", fontsize=10)
     fig.savefig(FIG / f"tvi3_pair_{a}_{b}_s{seed}.png", dpi=110); plt.close(fig); print("wrote", f"tvi3_pair_{a}_{b}_s{seed}")
+
+
+def fig_own(arms, seed=0, name="tvi4_own_pca"):
+    """Independent PCA per arm (scripts/jax_pair_pca.py --arms <arm>): each row is fitted on that arm's own trajectory only.
+    Columns: observation NLL, intrinsic consistency C, physical TV (exact surfaces, own plane); contour levels shared across
+    arms per quantity so colours are comparable; planes themselves are NOT comparable across rows."""
+    from matplotlib.colors import BoundaryNorm
+    Ds = {a: np.load(O / f"pca_{a}_s{seed}.npz") for a in arms if (O / f"pca_{a}_s{seed}.npz").exists()}
+    keys = (("nll", "observation NLL", "magma_r", True), ("C", "intrinsic consistency C", "magma_r", True), ("tv", "physical TV (soft)", "viridis", False))
+    lev = {}
+    for k, _, _, log in keys:
+        allv = np.concatenate([D[k].ravel() for D in Ds.values()]); lo, hi = np.quantile(allv, .01), np.quantile(allv, .97)
+        lev[k] = np.geomspace(max(lo, 1e-4), hi, 24) if log else np.linspace(lo, hi, 24)
+    fig, axs = plt.subplots(len(Ds), 3, figsize=(17, 5.2 * len(Ds)), layout="constrained", squeeze=False)
+    for r, (arm, D) in enumerate(Ds.items()):
+        g = D["grid"]; xy, off, evr, its = D["xy"], D["off"], D["evr"], list(D["its_0"]); lab, c, ls = ARM[arm]; fin = D["ckpt"][-1]
+        for col, (k, t, cm, _) in enumerate(keys):
+            ax = axs[r, col]; V = D[k]; L = lev[k]
+            cf = ax.contourf(g, g, V.T, levels=L, cmap=cm, norm=BoundaryNorm(L, 256, extend="both"), extend="both")
+            ax.contour(g, g, V.T, levels=L[::2], colors="w", linewidths=.3, alpha=.5)
+            h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
+            ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.4, width=.0022, scale=38)
+            ax.plot(xy[:, 0], xy[:, 1], "-", color="w", lw=3); ax.plot(xy[:, 0], xy[:, 1], ls, color=c, lw=1.7)
+            ax.scatter(xy[:, 0], xy[:, 1], s=10, color=c, edgecolor="w", lw=.4, zorder=5)
+            for it, pnt in zip(its, xy):
+                if it in (0, 250, 500, 1000, 1500, 5000):
+                    ax.annotate(str(it), pnt, xytext=(4, 4), textcoords="offset points", fontsize=6.5, color="w")
+            ax.set_aspect("equal"); ax.set_xlabel(f"own PC1 ({evr[0]:.0%})"); ax.set_ylabel(f"own PC2 ({evr[1]:.0%})")
+            ax.set_title(f"{lab}: {t}" if col else f"{lab}: {t}\nPC1+PC2 {evr[0] + evr[1]:.0%}, off-plane mean {off.mean():.0f} / max {off.max():.0f}; "
+                         f"final NLL {fin[0]:.3f}, TV {fin[1]:.3f}, C {fin[2]:.3f}", fontsize=8.5)
+            if r == len(Ds) - 1:
+                cb = fig.colorbar(cf, ax=axs[:, col], shrink=.6, location="bottom", format="%.3g", label=t, aspect=40); cb.set_ticks(L[::5])
+    fig.suptitle(f"Independent PCA per arm (seed {seed}): each row uses a plane fitted on that arm's own trajectory only. "
+                 "Contour levels are shared across rows per quantity; coordinates are not comparable across rows.", fontsize=10)
+    fig.savefig(FIG / f"{name}.png", dpi=95); plt.close(fig); print("wrote", name)
