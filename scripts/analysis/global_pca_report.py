@@ -44,10 +44,10 @@ def surface(ax, G, V, lev, cmap):
     return cf
 
 
-def overlay(ax, G, upto=None, hi=None):
+def overlay(ax, G, upto=None, hi=None, perturbations=True):
     xy = G["xy"]; meta = [str(m) for m in G["meta"]]; its = list(G["its"])
     for r, (lab, mk, ls) in RUN.items():
-        idx = [n for n, m in enumerate(meta) if m.startswith(f"{r}|") and "|ckpt|" not in m]
+        idx = [n for n, m in enumerate(meta) if m.startswith(f"{r}|") and "|ckpt|" not in m] if perturbations else []
         for n in idx:
             f = meta[n].split("|")[2]; f = "random" if f.startswith("random") else f
             ax.scatter(*xy[n], s=6 if f == "random" else 12, marker=mk, facecolor="none" if f.startswith("flat") else FAM[f],
