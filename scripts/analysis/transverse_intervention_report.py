@@ -187,6 +187,7 @@ def fig_own(arms, seed=0, name="tvi4_own_pca"):
                 ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.4, width=.0022, scale=38)
             ax.plot(xy[:, 0], xy[:, 1], "-", color="w", lw=3); ax.plot(xy[:, 0], xy[:, 1], ls, color=c, lw=1.7)
             ax.scatter(xy[:, 0], xy[:, 1], s=10, color=c, edgecolor="w", lw=.4, zorder=5)
+            ax.plot(xy[[0, -1], 0], xy[[0, -1], 1], "--", color="w", lw=1.6, zorder=6)     # straight interpolation (projects exactly to this segment)
             for it, pnt in zip(its, xy):
                 if it in (0, 250, 500, 1000, 1500, 5000):
                     ax.annotate(str(it), pnt, xytext=(4, 4), textcoords="offset points", fontsize=6.5, color="w")
@@ -196,5 +197,75 @@ def fig_own(arms, seed=0, name="tvi4_own_pca"):
             if r == len(Ds) - 1:
                 cb = fig.colorbar(cf, ax=axs[:, col], shrink=.6, location="bottom", format="%.3g", label=t, aspect=40); cb.set_ticks(L[::5])
     fig.suptitle(f"Independent PCA per arm (seed {seed}): each row uses a plane fitted on that arm's own trajectory only. "
-                 "Contour levels are shared across rows per quantity; coordinates are not comparable across rows.", fontsize=10)
+                 "Contour levels are shared across rows per quantity; coordinates are not comparable across rows. White dashed: straight interpolation theta_0 -> theta_F.", fontsize=10)
     fig.savefig(FIG / f"{name}.png", dpi=95); plt.close(fig); print("wrote", name)
+
+
+def fig_straight(arms=("nll", "full", "perp", "par", "perp2nll")):
+    """Straight interpolation theta_0 -> theta_F vs the realised trajectory (scripts/jax_straight_path.py; full-dimensional
+    exact values). Left: against distance travelled from theta_0 (realised: cumulative checkpoint path, a lower bound;
+    line: s |theta_F - theta_0|). Right: against observation NLL (matched-NLL view: at equal fit, how committed / how
+    physical is the latent structure). Solid = realised checkpoints, dashed = straight line."""
+    R = json.loads((O / "straight_path.json").read_text())
+    rows = (("nll", "observation NLL", True), ("C", "intrinsic consistency C", False), ("canonical_tv", "canonical TV", False),
+            ("soft_tv", "soft TV", False), ("eff_clones", "effective clones", False))
+    fig, axs = plt.subplots(len(rows), 2, figsize=(14, 17), layout="constrained")
+    for arm in arms:
+        r = R.get(f"{arm}|0")
+        if not r:
+            continue
+        lab, c, _ = ARM[arm]; dl = np.array(r["s"]) * r["chord"]; dr = np.array(r["cum_dist"])
+        for i, (k, t, log) in enumerate(rows):
+            ax = axs[i, 0]; ax.plot(dr, r["ckpt"][k], "-o", ms=2.5, color=c, lw=1.6, label=f"{lab}: realised"); ax.plot(dl, r["line"][k], "--", color=c, lw=1.4, label=f"{lab}: straight line")
+            for it in (250, 500, 1000):
+                j = r["its"].index(it); ax.annotate(str(it), (dr[j], r["ckpt"][k][j]), xytext=(3, 3), textcoords="offset points", fontsize=6, color=c)
+            ax.set_ylabel(t); ax.set_yscale("log" if log else "linear")
+            if k != "nll":
+                ax = axs[i, 1]; ax.plot(r["ckpt"]["nll"], r["ckpt"][k], "-o", ms=2.5, color=c, lw=1.6); ax.plot(r["line"]["nll"], r["line"][k], "--", color=c, lw=1.4)
+                ax.set_xscale("log"); ax.invert_xaxis(); ax.set_ylabel(t); ax.set_xlabel("observation NLL (training progresses to the right)")
+    axs[-1, 0].set_xlabel("distance from theta_0 (gauge-reduced logits)"); axs[0, 0].legend(fontsize=6.5, ncol=2)
+    axs[0, 1].axis("off")
+    axs[0, 1].text(0, .95, "Straight line: theta(s) = theta_0 + s (theta_F - theta_0), exact values at 41 points.\n"
+                   "Realised: the 28 checkpoints; distance = cumulative checkpoint path\n(lower bound on the true path length; see tortuosity figure).\n"
+                   "Right column: values at matched observation NLL.", va="top", fontsize=9, transform=axs[0, 1].transAxes)
+    for ax in axs[1:, 0]:
+        ax.set_xlabel("distance from theta_0")
+    fig.suptitle("Is the curved trajectory imposed by the landscape? Realised path vs straight interpolation between the same endpoints (seed 0, full-dimensional)", fontsize=10)
+    fig.savefig(FIG / "tvi5_straight.png", dpi=105); plt.close(fig); print("wrote tvi5_straight")
+
+
+def fig_arc(arms=("nll", "full", "perp", "par", "perp2nll", "rand2nll", "iperp", "ipar", "lat")):
+    """Full-dimensional arc: excursion orthogonal to the chord vs progress along it, and tortuosity bounds for every arm and seed."""
+    R = json.loads((O / "straight_path.json").read_text())
+    fig, axs = plt.subplots(1, 3, figsize=(20, 6), layout="constrained")
+    for arm in arms:
+        r = R.get(f"{arm}|0")
+        if not r:
+            continue
+        lab, c, ls = ARM[arm]
+        axs[0].plot(np.array(r["progress"]) * r["chord"], r["excursion"], ls, marker="o", ms=2.5, color=c, lw=1.6, label=lab)
+        for it in (250, 500, 1000, 1500):
+            j = r["its"].index(it); axs[0].annotate(str(it), (r["progress"][j] * r["chord"], r["excursion"][j]), xytext=(3, 3), textcoords="offset points", fontsize=6.5, color=c)
+        axs[1].plot(r["its"][:-1], r["seg_cos_chord"], ls, color=c, lw=1.5, label=lab)
+    axs[0].set_xlabel("progress along the chord (distance)"); axs[0].set_ylabel("excursion orthogonal to the chord (distance)")
+    axs[0].set_title("full-dimensional arc (no projection)"); axs[0].legend(fontsize=7); axs[0].set_aspect("equal")
+    axs[1].set_xscale("symlog", linthresh=10); axs[1].set_xlabel("iteration (segment start)"); axs[1].set_ylabel("cos(segment displacement, chord)")
+    axs[1].set_title("direction of each checkpoint segment relative to the final chord")
+    x = 0; ticks = []
+    for arm in ARM:
+        for seed in (0, 1, 2):
+            r = R.get(f"{arm}|{seed}")
+            if not r or arm == "rand":
+                continue
+            lab, c, _ = ARM[arm]
+            axs[2].plot([x, x], [r["tau_lower"], r["tau_upper"] or r["tau_lower"]], "-", color=c, lw=5, alpha=.5, solid_capstyle="butt")
+            axs[2].plot(x, r["tau_lower"], "o", color=c, ms=5); axs[2].plot(x, r["L_ckpt_half"] / r["chord"], "v", color=c, ms=4, mfc="none")
+            ticks.append((x, f"{arm} s{seed}")); x += 1
+        x += .6
+    axs[2].set_xticks([t[0] for t in ticks]); axs[2].set_xticklabels([t[1] for t in ticks], rotation=90, fontsize=6.5)
+    axs[2].set_ylabel("tortuosity = path length / |theta_F - theta_0|")
+    axs[2].set_title("tortuosity: o = checkpoint path (lower bound), v = half sampling,\nbar top = sum of per-step raw Adam update norms (upper bound)", fontsize=9)
+    rr = R.get("rand|0")
+    if rr:
+        axs[2].text(.02, .98, f"random control (not shown): tau {rr['tau_lower']:.2f}, chord {rr['chord']:.0f}: a near-straight runaway", transform=axs[2].transAxes, va="top", fontsize=7)
+    fig.savefig(FIG / "tvi6_arc.png", dpi=110); plt.close(fig); print("wrote tvi6_arc")
