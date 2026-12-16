@@ -29,9 +29,9 @@ ARM = {"nll": ("NLL: n", "#257de0", "-"), "full": ("full JEPA: n + l", "#191919"
        "iperp": ("inverse transverse: l + n_perp", "#c2255c", "-"), "ipar": ("inverse parallel: l + n_par", "#1098ad", "-"),
        "lat": ("latent only: l", "#f08c00", ":"),
        "sym": ("symmetric: n_perp + l_perp", "#5f3dc4", "-"), "symc": ("conflict-only symmetric", "#5f3dc4", "--"),
-       "ofull": ("ORACLE full: n + l", "#191919", "-"), "operp": ("ORACLE transverse: n + l_perp", "#e8590c", "-"),
-       "oiperp": ("ORACLE inverse transverse: l + n_perp", "#c2255c", "-"), "osym": ("ORACLE symmetric: n_perp + l_perp", "#5f3dc4", "-"),
-       "olat": ("ORACLE latent only: l", "#f08c00", "-")}
+       "ofull": ("ORACLE full: n + l", "#191919", "-."), "operp": ("ORACLE transverse: n + l_perp", "#e8590c", "-."),
+       "oiperp": ("ORACLE inverse transverse: l + n_perp", "#c2255c", "-."), "osym": ("ORACLE symmetric: n_perp + l_perp", "#5f3dc4", "-."),
+       "olat": ("ORACLE latent only: l", "#f08c00", "-.")}
 PAIRS = (("full", "ofull"), ("perp", "operp"), ("iperp", "oiperp"), ("sym", "osym"), ("lat", "olat"))
 
 
@@ -64,7 +64,7 @@ def fig_training(E, arms=None, name="tvi1_training", title=None):
                 continue
             it = np.array([r["iteration"] for r in h])
             if key == "rel":
-                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None, "iperp": None, "ipar": None, "lat": None, "sym": None, "symc": None}[arm]
+                comp = {"full": "g_l", "perp": "g_l_perp", "par": "g_l_par", "perp2nll": "g_l_perp", "rand": "g_l_perp", "rand2nll": "g_l_perp", "nll": None, "iperp": None, "ipar": None, "lat": None, "sym": None, "symc": None, "ofull": "g_l", "operp": "g_l_perp", "oiperp": None, "osym": None, "olat": None}[arm]
                 if comp is None:
                     continue
                 y = np.array([r[comp] / r["g_n"] * (r["mode"] != "nll") for r in h])
