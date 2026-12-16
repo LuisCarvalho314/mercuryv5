@@ -129,14 +129,17 @@ def fig_pair(a="perp", b="full", seed=0):
     from matplotlib.colors import BoundaryNorm
     D = np.load(O / f"pca_{a}_{b}_s{seed}.npz"); g = D["grid"]; xy, off, grp, evr = D["xy"], D["off"], D["grp"], D["evr"]
     its = {k: list(D[f"its_{k}"] if f"its_{k}" in D.files else D[("its", "its2")[k]]) for k in (0, 1)}
-    fig, axs = plt.subplots(1, 4, figsize=(24, 6.4), layout="constrained", gridspec_kw=dict(width_ratios=[1, 1, 1, .75]))
-    for ax, k, cm, t, log in ((axs[0], "nll", "magma_r", "observation NLL", True), (axs[1], "C", "magma_r", "intrinsic latent consistency C = KL(q || alpha)", True),
-                              (axs[2], "tv", "viridis", "physical TV (soft)", False)):
-        V = D[k]; lev = np.geomspace(V.min(), np.quantile(V, .98), 24) if log else np.linspace(V.min(), np.quantile(V, .98), 24)
+    cols = [("nll", "magma_r", "observation NLL", True), ("C", "magma_r", "intrinsic latent consistency C = KL(q || alpha)", True),
+            ("tv", "viridis", "physical TV (soft)", False)] + ([("can", "viridis", "physical TV (canonical; stepwise)", False)] if "can" in D.files else [])
+    fig, axs = plt.subplots(1, len(cols) + 1, figsize=(6.2 * len(cols) + 5, 6.4), layout="constrained", gridspec_kw=dict(width_ratios=[1] * len(cols) + [.75]))
+    tvl = np.linspace(min(D["tv"].min(), D["can"].min() if "can" in D.files else 1), np.quantile(np.r_[D["tv"].ravel(), D["can"].ravel() if "can" in D.files else []], .98), 24)
+    for ax, (k, cm, t, log) in zip(axs, cols):
+        V = D[k]; lev = tvl if k in ("tv", "can") else (np.geomspace(V.min(), np.quantile(V, .98), 24) if log else np.linspace(V.min(), np.quantile(V, .98), 24))
         cf = ax.contourf(g, g, V.T, levels=lev, cmap=cm, norm=BoundaryNorm(lev, 256, extend="both"), extend="both")
         ax.contour(g, g, V.T, levels=lev[::2], colors="w", linewidths=.3, alpha=.55); fig.colorbar(cf, ax=ax, shrink=.8, format="%.3g")
-        h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
-        ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.45, width=.0022, scale=38)
+        if k != "can":
+            h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
+            ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.45, width=.0022, scale=38)
         for q, arm in enumerate((a, b)):
             lab, c, ls = ARM[arm]; P = xy[grp == q]
             ax.plot(P[:, 0], P[:, 1], ls, color="w", lw=3.2); ax.plot(P[:, 0], P[:, 1], ls, color=c, lw=1.8, label=lab)
@@ -147,9 +150,9 @@ def fig_pair(a="perp", b="full", seed=0):
         ax.set_title(t); ax.set_xlabel(f"pair PC1 ({evr[0]:.0%} of balanced variance)"); ax.set_ylabel(f"pair PC2 ({evr[1]:.0%})"); ax.set_aspect("equal")
     axs[0].legend(fontsize=7, loc="upper left")
     for q, arm in enumerate((a, b)):
-        lab, c, ls = ARM[arm]; axs[3].plot(its[q], off[grp == q], ls, color=c, lw=1.8, label=lab)
-    axs[3].set_xscale("symlog", linthresh=10); axs[3].set_xlabel("iteration"); axs[3].set_ylabel("distance from the pair plane"); axs[3].legend(fontsize=7)
-    axs[3].set_title(f"off-plane displacement (PC1+PC2 = {evr[0] + evr[1]:.0%}; PC3 = {evr[2]:.0%})")
+        lab, c, ls = ARM[arm]; axs[-1].plot(its[q], off[grp == q], ls, color=c, lw=1.8, label=lab)
+    axs[-1].set_xscale("symlog", linthresh=10); axs[-1].set_xlabel("iteration"); axs[-1].set_ylabel("distance from the pair plane"); axs[-1].legend(fontsize=7)
+    axs[-1].set_title(f"off-plane displacement (PC1+PC2 = {evr[0] + evr[1]:.0%}; PC3 = {evr[2]:.0%})")
     fig.suptitle(f"Joint PCA of only the {ARM[a][0]} and {ARM[b][0]} trajectories (seed {seed}; unconstrained, equal weight per arm; new plane, not the global one). "
                  "Exact surfaces on a 41 x 41 grid; white arrows: in-plane descent fields (unit length).", fontsize=10)
     fig.savefig(FIG / f"tvi3_pair_{a}_{b}_s{seed}.png", dpi=110); plt.close(fig); print("wrote", f"tvi3_pair_{a}_{b}_s{seed}")
@@ -162,19 +165,26 @@ def fig_own(arms, seed=0, name="tvi4_own_pca"):
     from matplotlib.colors import BoundaryNorm
     Ds = {a: np.load(O / f"pca_{a}_s{seed}.npz") for a in arms if (O / f"pca_{a}_s{seed}.npz").exists()}
     keys = (("nll", "observation NLL", "magma_r", True), ("C", "intrinsic consistency C", "magma_r", True), ("tv", "physical TV (soft)", "viridis", False))
+    if all("can" in D.files for D in Ds.values()):
+        keys += (("can", "physical TV (canonical; stepwise, no descent field)", "viridis", False),)
     lev = {}
     for k, _, _, log in keys:
         allv = np.concatenate([D[k].ravel() for D in Ds.values()]); lo, hi = np.quantile(allv, .01), np.quantile(allv, .97)
+        if k == "can":
+            allv = np.concatenate([np.r_[D["tv"].ravel(), D["can"].ravel()] for D in Ds.values()]); lo, hi = np.quantile(allv, .01), np.quantile(allv, .97)
         lev[k] = np.geomspace(max(lo, 1e-4), hi, 24) if log else np.linspace(lo, hi, 24)
-    fig, axs = plt.subplots(len(Ds), 3, figsize=(17, 5.2 * len(Ds)), layout="constrained", squeeze=False)
+    if "can" in lev:
+        lev["tv"] = lev["can"]                                              # soft and canonical TV on common levels
+    fig, axs = plt.subplots(len(Ds), len(keys), figsize=(5.7 * len(keys), 5.2 * len(Ds)), layout="constrained", squeeze=False)
     for r, (arm, D) in enumerate(Ds.items()):
         g = D["grid"]; xy, off, evr, its = D["xy"], D["off"], D["evr"], list(D["its_0"]); lab, c, ls = ARM[arm]; fin = D["ckpt"][-1]
         for col, (k, t, cm, _) in enumerate(keys):
             ax = axs[r, col]; V = D[k]; L = lev[k]
             cf = ax.contourf(g, g, V.T, levels=L, cmap=cm, norm=BoundaryNorm(L, 256, extend="both"), extend="both")
             ax.contour(g, g, V.T, levels=L[::2], colors="w", linewidths=.3, alpha=.5)
-            h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
-            ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.4, width=.0022, scale=38)
+            if k != "can":
+                h = g[1] - g[0]; gx, gy = np.gradient(V, h, h); n = np.hypot(gx, gy) + 1e-300; sl = slice(None, None, 3)
+                ax.quiver(g[sl], g[sl], (-gx / n)[sl, sl].T, (-gy / n)[sl, sl].T, color="w", alpha=.4, width=.0022, scale=38)
             ax.plot(xy[:, 0], xy[:, 1], "-", color="w", lw=3); ax.plot(xy[:, 0], xy[:, 1], ls, color=c, lw=1.7)
             ax.scatter(xy[:, 0], xy[:, 1], s=10, color=c, edgecolor="w", lw=.4, zorder=5)
             for it, pnt in zip(its, xy):
