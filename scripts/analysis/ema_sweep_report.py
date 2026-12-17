@@ -255,8 +255,24 @@ def _levels(vals, sc):
     return np.geomspace(max(lo, 1e-4), max(hi, 2e-4), 22) if sc == "log" else np.linspace(lo, hi, 22)
 
 
+def _cf(ax, g, V, L, sc, label=None):
+    """Filled contours (log norm for log-spaced levels) with a colour bar on the same axes."""
+    from matplotlib.colors import LogNorm
+    cs = ax.contourf(g, g, V.T, levels=L, cmap="magma_r", extend="both", norm=LogNorm(L[0], L[-1]) if sc == "log" else None)
+    from matplotlib.ticker import FormatStrFormatter, LogLocator, MaxNLocator, NullFormatter
+    cb = ax.figure.colorbar(cs, ax=ax, shrink=0.82, pad=0.02)
+    if sc == "log":
+        cb.ax.yaxis.set_major_locator(LogLocator(subs=(1., 2., 5.))); cb.ax.yaxis.set_minor_locator(LogLocator(subs="auto")); cb.ax.yaxis.set_major_formatter(FormatStrFormatter("%.3g")); cb.ax.yaxis.set_minor_formatter(NullFormatter())
+    else:
+        cb.ax.yaxis.set_major_locator(MaxNLocator(6)); cb.ax.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+    cb.ax.tick_params(labelsize=7.5)
+    if label:
+        cb.set_label(label, fontsize=8)
+    return cs
+
+
 def _land(ax, D, k, L, arm, title):
-    g = D["grid"]; ax.contourf(g, g, D[k].T, levels=L, cmap="magma_r", extend="both"); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
+    g = D["grid"]; _cf(ax, g, D[k], L, {m[0]: m[2] for m in METRICS}[k], {m[0]: m[1] for m in METRICS}[k]); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
     xy = D["xy"]; ax.plot(xy[:, 0], xy[:, 1], "-", color="w", lw=2.6); ax.plot(xy[:, 0], xy[:, 1], "-o", ms=2, color=STYLE[arm]["color"], lw=1.3)
     its = [0, 10, 25, 50, 75, 100, 150, 200, 250] + list(range(500, 5001, 250))
     for it, q in zip(its, xy):
@@ -309,19 +325,10 @@ def fig_joint():
         ax.plot(*xy[0], "*", color="#ffd43b", ms=13, mec="k", zorder=7); ax.set_aspect("equal")
     for ax, k in zip(axs, have):
         t, sc = {m[0]: (m[1], m[2]) for m in METRICS}[k]; L = _levels(D[k], sc); g = D["grid"]
-        ax.contourf(g, g, D[k].T, levels=L, cmap="magma_r", extend="both"); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
+        _cf(ax, g, D[k], L, sc, t); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
         draw(ax); ax.set_title(f"{t} on the joint plane", fontsize=10)
-    short = {"nll": "NLL", "ofull": "oracle", "full": "h 40"}
-    for k, a in enumerate(arms):                                                 # direct end labels on the NLL panel
-        P = xy[grp == k]; lab = short.get(a) or (f"h {HALF[a]:.3g}" if a in HALF else a)
-        axs[0].annotate(lab, P[-1], xytext=(5, 0), textcoords="offset points", fontsize=8, color="k", va="center",
-                        bbox=dict(boxstyle="round,pad=0.15", fc="w", ec=STYLE[a]["color"], lw=1.2, alpha=.9), zorder=8)
-    handles = [plt.Line2D([], [], ls=STYLE[a]["ls"], color=STYLE[a]["color"], lw=2.5, label=STYLE[a]["label"]) for a in arms]
-    handles += [plt.Line2D([], [], ls="", marker="*", color="#ffd43b", mec="k", ms=13, label="shared initialisation"),
-                plt.Line2D([], [], ls="", marker="o", color="gray", mec="w", ms=7, label="iterations 250 / 500 / 1000"),
-                plt.Line2D([], [], ls="", marker="s", color="gray", mec="w", ms=7, label="iteration 5000")]
-    fig.legend(handles=handles, loc="outside right center", fontsize=10, title="arm (h = teacher half-life)", title_fontsize=10.5, frameon=True)
-    ax = axs[5]; g = D["grid"]; L = _levels(D["nll"], "log"); ax.contourf(g, g, D["nll"].T, levels=L, cmap="magma_r", extend="both"); draw(ax)
+    axs[0].legend(fontsize=7, loc="lower right")
+    ax = axs[5]; g = D["grid"]; L = _levels(D["nll"], "log"); _cf(ax, g, D["nll"], L, "log", "observation NLL"); draw(ax)
     sel = np.concatenate([xy[grp == k][[i for i, it in enumerate(D[f"its_{k}"]) if 100 <= it <= 1000]] for k in range(len(arms))])
     pad = 8; ax.set_xlim(sel[:, 0].min() - pad, sel[:, 0].max() + pad); ax.set_ylim(sel[:, 1].min() - pad, sel[:, 1].max() + pad)
     ax.set_title("NLL, zoom on iterations 100-1000 (circles: 250 / 500 / 1000; squares: 5000; star: shared init)", fontsize=10)
