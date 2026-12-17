@@ -43,6 +43,8 @@ import jax_landscape_evolution as ev  # noqa: E402
 DELTAS = ((-1, 0), (0, 1), (1, 0), (0, -1))                 # action -> (row, col) move, inferred from the seed-0 stream
 OUT = Path(__file__).resolve().parents[1] / "results/diagnostics/transverse_intervention_l23"
 ORACLE_ARMS = ("ofull", "operp", "oiperp", "osym", "olat")
+import ablation_arms as _AA  # noqa: E402
+ORACLE_ARMS = ORACLE_ARMS + _AA.ORACLE_TARGET          # teacher-ablation q* arms keep the fixed oracle clone correspondence
 
 
 def true_cells():

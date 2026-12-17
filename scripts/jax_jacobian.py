@@ -322,7 +322,8 @@ def stage_evolve(args):
     """All checkpoints of one run, matrix-free: Lanczos top spectra of F_obs / F_alpha (sequence), Rayleigh quotients of
     F_obs, F_alpha, F_pi, F_T, H_NLL, H_lat and the residuals along fixed direction sets."""
     t0 = time.perf_counter(); run = args.run; Mo = Model(run); jax, jnp = Mo.jax, Mo.jnp; Q = Mo.Q; Qj = jnp.asarray(Q)
-    C = gd.Ctx(run); its = ev.its_of(run); Pz = np.load(ev.EVO / "pca.npz")
+    C = gd.Ctx(run); its_all = ev.its_of(run); Pz = np.load(ev.EVO / "pca.npz")
+    its = [i for i in its_all if not args.its or i in args.its]                          # optional checkpoint subset
 
     @jax.jit
     def fvp(W0, v):
@@ -335,21 +336,23 @@ def stage_evolve(args):
         return (vt((M(p, dlp), z(dlpi), z(dla)))[0] / Mo.L, vt((z(dlp), z(dlpi), M(al, dla)))[0] / Mo.L,
                 vt((z(dlp), M(pi, dlpi), z(dla)))[0] / Mo.L)
     rows = []
-    for k, it in enumerate(its):
-        Cd = gd.ckpt(run, it); W0 = jnp.asarray(Cd["W"]); lq = C.teacher_target(run, it)
+    for it in its:
+        k = its_all.index(it); Cd = gd.ckpt(run, it); W0 = jnp.asarray(Cd["W"]); lq = C.teacher_target(run, it)
         _, _, la = Mo.f_seq(W0); FT, occ, T = Mo.F_T(Cd["W"], np.exp(np.asarray(la)))
         gn = Q.T @ np.asarray(C.vg_nll(W0)[1]).ravel(); gl = Q.T @ np.asarray(C.vg_lat(W0, lq)[1]).ravel()
         dirs = {"g_nll": gn, "g_lat": gl, "g_jepa": gn + gl,
                 "adam": Q.T @ np.asarray(ev.jh.adam_update(Cd, ((gn if run == "nll" else gn + gl) @ Q.T).reshape(Cd["W"].shape)))}
-        if k + 1 < len(its):
-            dirs["step_next"] = Q.T @ (gd.ckpt(run, its[k + 1])["W"] - Cd["W"]).ravel()
+        if k + 1 < len(its_all):
+            dirs["step_next"] = Q.T @ (gd.ckpt(run, its_all[k + 1])["W"] - Cd["W"]).ravel()
         for j in range(2):
             dirs[f"joint_pc{j + 1}"] = Pz["equal_joint_P"][:, j]
         dirs["div_pc1"] = Pz["divergence_P"][:, 0]
-        Zl = np.load(ev.EVO / "lanczos" / f"{run}_seed=0_it={it}.npz")
-        for j in range(3):
-            dirs[f"H_nll_neg{j + 1}"] = Zl["nll_neg_V"][:, j].astype(float); dirs[f"H_jepa_neg{j + 1}"] = Zl["jepa_neg_V"][:, j].astype(float)
-        dirs["H_nll_top1"] = Zl["nll_top_V"][:, 0].astype(float)
+        fl = ev.EVO / "lanczos" / f"{run}_seed=0_it={it}.npz"
+        if fl.exists():                                                                # stored Hessian directions, when computed
+            Zl = np.load(fl)
+            for j in range(3):
+                dirs[f"H_nll_neg{j + 1}"] = Zl["nll_neg_V"][:, j].astype(float); dirs[f"H_jepa_neg{j + 1}"] = Zl["jepa_neg_V"][:, j].astype(float)
+            dirs["H_nll_top1"] = Zl["nll_top_V"][:, 0].astype(float)
         q = {}
         for nm, v in dirs.items():
             v = v / np.linalg.norm(v); vj = jnp.asarray(v); fo, fa, fp = (np.asarray(x_) for x_ in fvp(W0, vj))

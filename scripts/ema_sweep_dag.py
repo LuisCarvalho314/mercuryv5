@@ -29,6 +29,7 @@ SW = ROOT / "results/diagnostics/ema_sweep_l23"; DAG = SW / "dag"; LOGS = SW / "
 SWEEP = ("ema000", "ema010", "ema025", "ema050", "ema090", "hl010", "hl020", "hl030", "hl080", "hl160")
 CK = [0, 10, 25, 50, 75, 100, 150, 200, 250] + list(range(500, 5001, 250))
 PERM_ITS = (50, 75, 100, 150, 200, 250, 500, 750, 1000, 5000)
+REPORT_CMD = None                                        # overridden by other studies reusing this runner
 
 
 def js(script, *args):
@@ -136,7 +137,7 @@ def main():
         pending = [n for n in N if not done(n) and not blocked(n)]
         if dirty and report_proc is None and (time.time() - last_report > a.report_every or not pending):
             fh = open(LOGS / "report.log", "a")
-            report_proc = subprocess.Popen(["bash", "-c", f"{JAXPY} -W ignore scripts/jax_soft_assignment.py merge; {PLOTPY} -W ignore scripts/analysis/ema_sweep_report.py"],
+            report_proc = subprocess.Popen(["bash", "-c", REPORT_CMD or f"{JAXPY} -W ignore scripts/jax_soft_assignment.py merge; {PLOTPY} -W ignore scripts/analysis/ema_sweep_report.py"],
                                            stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
             dirty = False; last_report = time.time()
         st = {n: ("done" if done(n) else "failed" if failed(n) else "running" if (n in running or n in ext_running) else "blocked" if blocked(n) else "waiting") for n in N}
