@@ -247,6 +247,46 @@ def fig_trajectories():
     fig.savefig(FIG / "tve5_trajectories.png", dpi=90); plt.close(fig)
 
 
+METRICS = (("nll", "observation NLL", "log"), ("tv", "soft TV", "lin"), ("C", "intrinsic consistency C", "log"), ("can", "canonical TV", "lin"), ("okl", "oracle KL", "log"))
+
+
+def _levels(vals, sc):
+    lo, hi = np.quantile(vals, .002), np.quantile(vals, .97)
+    return np.geomspace(max(lo, 1e-4), max(hi, 2e-4), 22) if sc == "log" else np.linspace(lo, hi, 22)
+
+
+def _land(ax, D, k, L, arm, title):
+    g = D["grid"]; ax.contourf(g, g, D[k].T, levels=L, cmap="magma_r", extend="both"); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
+    xy = D["xy"]; ax.plot(xy[:, 0], xy[:, 1], "-", color="w", lw=2.6); ax.plot(xy[:, 0], xy[:, 1], "-o", ms=2, color=STYLE[arm]["color"], lw=1.3)
+    its = [0, 10, 25, 50, 75, 100, 150, 200, 250] + list(range(500, 5001, 250))
+    for it, q in zip(its, xy):
+        if it in (100, 250, 500, 1000, 5000):
+            ax.annotate(str(it), q, xytext=(3, 3), textcoords="offset points", fontsize=6.5, color="w")
+    ax.set_title(title, fontsize=8.5); ax.set_aspect("equal"); ax.tick_params(labelsize=7)
+
+
+def fig_landscapes(compare=("nll", "ema000", "hl010", "hl030", "full", "hl080", "hl160", "ofull")):
+    """Own trajectory-PCA landscapes, all five metrics (existing 41x41 grids). Per-arm figures, and a comparison grid with one
+    colour scale per metric shared across arms."""
+    D = {a: dict(np.load(TI / f"pca_{a}_s0.npz")) for a in ARMS if (TI / f"pca_{a}_s0.npz").exists()}
+    if not D:
+        return
+    for a, d in D.items():
+        fig, axs = plt.subplots(1, 5, figsize=(26, 5.6), layout="constrained")
+        for ax, (k, t, sc) in zip(axs, METRICS):
+            _land(ax, d, k, _levels(d[k], sc), a, f"{t} (own scale)")
+        fig.suptitle(f"{STYLE[a]['label']}: own trajectory-PCA plane (evr {d['evr'][0]:.0%} / {d['evr'][1]:.0%}), five metrics evaluated exactly on the 41x41 grid", fontsize=10)
+        fig.savefig(FIG / f"tve_arm_{a}_landscapes.png", dpi=90); plt.close(fig)
+    arms = [a for a in compare if a in D]
+    shared = {k: _levels(np.concatenate([D[a][k].ravel() for a in arms]), sc) for k, _, sc in METRICS}
+    fig, axs = plt.subplots(len(arms), 5, figsize=(24, 4.6 * len(arms)), layout="constrained", squeeze=False)
+    for r, a in enumerate(arms):
+        for c, (k, t, sc) in enumerate(METRICS):
+            _land(axs[r, c], D[a], k, shared[k], a, f"{STYLE[a]['label']}: {t}")
+    fig.suptitle("Own trajectory-PCA landscapes across teacher half-lives (each arm in its own PCA plane; one colour scale per metric shared across arms)", fontsize=11)
+    fig.savefig(FIG / "tve8_pca_landscapes.png", dpi=70); plt.close(fig)
+
+
 def fig_perm():
     have = {a: jload(TI / f"clone_perm/perm_{a}.json") for a in ARMS}; have = {a: v for a, v in have.items() if v}
     if not have:
@@ -323,7 +363,7 @@ def fig_summary(Sm):
 
 def main():
     FIG.mkdir(parents=True, exist_ok=True); E = jload(TI / "eval.json") or {}
-    for f in (lambda: fig_training(E), fig_differentiation, fig_teacher, fig_hessian, fig_trajectories, fig_perm, lambda: fig_summary(summary(E))):
+    for f in (lambda: fig_training(E), fig_differentiation, fig_teacher, fig_hessian, fig_trajectories, fig_landscapes, fig_perm, lambda: fig_summary(summary(E))):
         try:
             f()
         except Exception as e:                                                       # one broken panel must not block the rest
