@@ -60,7 +60,7 @@ def build():
         node(f"oklgrid:{A}", js("jax_oracle_teacher.py", "grid", TI / f"pca_{A}_s0.npz"), deps=[f"canon:{A}", f"okl:{A}"], prio=9)
         node(f"straight:{A}", js("jax_straight_path.py", "--arms", A), deps=[f"okl:{A}"], prio=18, lock="straightjson")
         node(f"track:{A}", js("jax_clone_permutation.py", "track", "--arms", A), deps=[f"link:{A}", *allL], prio=17, lock="trackjson")
-        node(f"perm:{A}", js("jax_clone_permutation.py", "perm", "--arms", A), deps=[f"pca:{A}", f"link:{A}", *[f"lanczos:{A}:{it}" for it in PERM_ITS]],
+        node(f"perm:{A}", js("jax_clone_permutation.py", "perm", "--arms", A), deps=[f"pca:{A}", f"link:{A}", f"track:{A}", *[f"lanczos:{A}:{it}" for it in PERM_ITS]],
              out=TI / "clone_perm" / f"perm_{A}.json", prio=8)
         node(f"steps:{A}", js("jax_landscape_evolution.py", "--stage", "steps", "--run", A), deps=[f"train:{A}"], out=EVO / f"steps_{A}.json", prio=25)
         node(f"continuity:{A}", js("jax_landscape_evolution.py", "--stage", "continuity", "--run", A), deps=allL, out=EVO / f"continuity_{A}.json", prio=7)
