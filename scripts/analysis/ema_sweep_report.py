@@ -287,6 +287,45 @@ def fig_landscapes(compare=("nll", "ema000", "hl010", "hl030", "full", "hl080", 
     fig.savefig(FIG / "tve8_pca_landscapes.png", dpi=70); plt.close(fig)
 
 
+def fig_joint():
+    """All arms in ONE joint PCA plane (raw clone labels: shared initialisation and sequence; equal weight per arm),
+    five metrics on the shared 41x41 grid, all trajectories overlaid."""
+    pp = FIG.parent / "joint_pca_path.txt"
+    if not pp.exists() or not (ROOT / pp.read_text().strip()).exists():
+        return
+    D = dict(np.load(ROOT / pp.read_text().strip())); arms = [str(a) for a in D["arms"]]; xy, grp, off = D["xy"], D["grp"], D["off"]
+    have = [k for k, _, _ in METRICS if k in D]
+    fig, axs = plt.subplots(2, 4, figsize=(28, 14.5), layout="constrained"); axs = axs.ravel()
+
+    def draw(ax, zoom=None):
+        for k, a in enumerate(arms):
+            P = xy[grp == k]; st = STYLE[a]
+            ax.plot(P[:, 0], P[:, 1], color="w", lw=2.8, zorder=4); ax.plot(P[:, 0], P[:, 1], ls=st["ls"], color=st["color"], lw=1.5, zorder=5, label=st["label"])
+            its = list(D[f"its_{k}"])
+            for it in (250, 500, 1000):
+                if it in its:
+                    ax.plot(*P[its.index(it)], "o", ms=4, color=st["color"], mec="w", mew=.6, zorder=6)
+            ax.plot(*P[-1], "s", ms=4.5, color=st["color"], mec="w", mew=.6, zorder=6)
+        ax.plot(*xy[0], "*", color="#ffd43b", ms=13, mec="k", zorder=7); ax.set_aspect("equal")
+    for ax, k in zip(axs, have):
+        t, sc = {m[0]: (m[1], m[2]) for m in METRICS}[k]; L = _levels(D[k], sc); g = D["grid"]
+        ax.contourf(g, g, D[k].T, levels=L, cmap="magma_r", extend="both"); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
+        draw(ax); ax.set_title(f"{t} on the joint plane", fontsize=10)
+    axs[0].legend(fontsize=7, loc="lower right")
+    ax = axs[5]; g = D["grid"]; L = _levels(D["nll"], "log"); ax.contourf(g, g, D["nll"].T, levels=L, cmap="magma_r", extend="both"); draw(ax)
+    sel = np.concatenate([xy[grp == k][[i for i, it in enumerate(D[f"its_{k}"]) if 100 <= it <= 1000]] for k in range(len(arms))])
+    pad = 8; ax.set_xlim(sel[:, 0].min() - pad, sel[:, 0].max() + pad); ax.set_ylim(sel[:, 1].min() - pad, sel[:, 1].max() + pad)
+    ax.set_title("NLL, zoom on iterations 100-1000 (circles: 250 / 500 / 1000; squares: 5000; star: shared init)", fontsize=10)
+    ax = axs[6]
+    for k, a in enumerate(arms):
+        plot(ax, a, list(D[f"its_{k}"]), off[grp == k], marker="o", ms=2.5)
+    axfmt(ax, "off-plane distance of each checkpoint from the joint plane")
+    ax = axs[7]; ev = D["evr"]; ax.bar(range(1, len(ev) + 1), ev, color=_cm(0.7)); ax.set_title(f"joint PCA explained variance (PC1 {ev[0]:.0%}, PC2 {ev[1]:.0%})", fontsize=10)
+    ax.set_xlabel("component")
+    fig.suptitle("All arms on ONE joint trajectory-PCA landscape (raw clone labels, shared initialisation and sequence; equal weight per arm; exact metrics on the 41x41 grid; seed 0)", fontsize=12)
+    fig.savefig(FIG / "tve9_joint_landscape.png", dpi=80); plt.close(fig)
+
+
 def fig_perm():
     have = {a: jload(TI / f"clone_perm/perm_{a}.json") for a in ARMS}; have = {a: v for a, v in have.items() if v}
     if not have:
@@ -363,7 +402,7 @@ def fig_summary(Sm):
 
 def main():
     FIG.mkdir(parents=True, exist_ok=True); E = jload(TI / "eval.json") or {}
-    for f in (lambda: fig_training(E), fig_differentiation, fig_teacher, fig_hessian, fig_trajectories, fig_landscapes, fig_perm, lambda: fig_summary(summary(E))):
+    for f in (lambda: fig_training(E), fig_differentiation, fig_teacher, fig_hessian, fig_trajectories, fig_landscapes, fig_joint, fig_perm, lambda: fig_summary(summary(E))):
         try:
             f()
         except Exception as e:                                                       # one broken panel must not block the rest
