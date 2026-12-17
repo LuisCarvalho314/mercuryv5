@@ -311,9 +311,9 @@ def fig_summary(Sm):
                 if Sm.get(a, {}).get(k) is not None:
                     ax.scatter([HALF[a]], [Sm[a][k]], color=STYLE[a]["color"], s=55, zorder=3, edgecolor="k", lw=.5)
         for a in ("nll", "ofull"):
-            if Sm.get(a, {}).get(k) is not None:
+            if Sm.get(a, {}).get(k) is not None and not (a == "ofull" and k == "teacher_param_dist_250"):   # oracle log T has near-zero entries
                 ax.axhline(Sm[a][k], **{**STYLE[a], "lw": 1.2})
-        ax.set_title(t, fontsize=9); ax.set_xlabel("teacher half-life h (Adam steps; beta = 2^(-1/h), beta = 0 at h = 0)"); ax.set_xscale("symlog", linthresh=1); ax.grid(alpha=.25, lw=.5)
+        ax.set_title(t, fontsize=9); ax.set_xlabel("teacher half-life h (Adam steps; beta = 2^(-1/h), beta = 0 at h = 0)"); ax.set_xscale("symlog", linthresh=1); ax.set_xlim(-0.2, 220); ax.grid(alpha=.25, lw=.5)
         if sc and xs and all(y > 0 for _, y in xs):
             ax.set_yscale(sc)
     axs[0].legend(handles=[plt.Line2D([], [], **STYLE["nll"]), plt.Line2D([], [], **STYLE["ofull"])], fontsize=7.5)
