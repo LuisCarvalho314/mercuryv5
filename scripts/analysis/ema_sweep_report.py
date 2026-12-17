@@ -311,7 +311,16 @@ def fig_joint():
         t, sc = {m[0]: (m[1], m[2]) for m in METRICS}[k]; L = _levels(D[k], sc); g = D["grid"]
         ax.contourf(g, g, D[k].T, levels=L, cmap="magma_r", extend="both"); ax.contour(g, g, D[k].T, levels=L[::3], colors="w", linewidths=.3, alpha=.5)
         draw(ax); ax.set_title(f"{t} on the joint plane", fontsize=10)
-    axs[0].legend(fontsize=7, loc="lower right")
+    short = {"nll": "NLL", "ofull": "oracle", "full": "h 40"}
+    for k, a in enumerate(arms):                                                 # direct end labels on the NLL panel
+        P = xy[grp == k]; lab = short.get(a) or (f"h {HALF[a]:.3g}" if a in HALF else a)
+        axs[0].annotate(lab, P[-1], xytext=(5, 0), textcoords="offset points", fontsize=8, color="k", va="center",
+                        bbox=dict(boxstyle="round,pad=0.15", fc="w", ec=STYLE[a]["color"], lw=1.2, alpha=.9), zorder=8)
+    handles = [plt.Line2D([], [], ls=STYLE[a]["ls"], color=STYLE[a]["color"], lw=2.5, label=STYLE[a]["label"]) for a in arms]
+    handles += [plt.Line2D([], [], ls="", marker="*", color="#ffd43b", mec="k", ms=13, label="shared initialisation"),
+                plt.Line2D([], [], ls="", marker="o", color="gray", mec="w", ms=7, label="iterations 250 / 500 / 1000"),
+                plt.Line2D([], [], ls="", marker="s", color="gray", mec="w", ms=7, label="iteration 5000")]
+    fig.legend(handles=handles, loc="outside right center", fontsize=10, title="arm (h = teacher half-life)", title_fontsize=10.5, frameon=True)
     ax = axs[5]; g = D["grid"]; L = _levels(D["nll"], "log"); ax.contourf(g, g, D["nll"].T, levels=L, cmap="magma_r", extend="both"); draw(ax)
     sel = np.concatenate([xy[grp == k][[i for i, it in enumerate(D[f"its_{k}"]) if 100 <= it <= 1000]] for k in range(len(arms))])
     pad = 8; ax.set_xlim(sel[:, 0].min() - pad, sel[:, 0].max() + pad); ax.set_ylim(sel[:, 1].min() - pad, sel[:, 1].max() + pad)
