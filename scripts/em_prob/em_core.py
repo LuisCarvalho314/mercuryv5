@@ -237,7 +237,9 @@ class EMPacked:
         last = jnp.asarray(L.vdst[-1], dtype=jnp.float64)
         order = np.argsort(L.seg, kind="stable"); bounds = np.r_[0, np.cumsum(np.bincount(L.seg, minlength=S))]
         order_j = jnp.asarray(order)
-        n_pad = -n % self.chunk; seg_pad = jnp.asarray(np.r_[L.seg, np.zeros(n_pad, int)].reshape(-1, self.chunk))
+        if stats == "chunked":                                   # padding rows have f = r = 0: no contribution
+            assert self.chunk > 0, "chunked accumulation needs a positive chunk size"
+            n_pad = -n % self.chunk; seg_pad = jnp.asarray(np.r_[L.seg, np.zeros(n_pad, int)].reshape(-1, self.chunk))
 
         def gather(T):
             return T[g_a[:, None, None], g_src[:, :, None], g_dst[:, None, :]] * sval                   # [S, M, M]

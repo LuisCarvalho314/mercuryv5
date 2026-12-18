@@ -1,0 +1,180 @@
+"""Train one arm on one (room, seed) problem with em_core.EMPacked -> <problem dir>/runs/<arm>/
+
+The iteration is train_em.py's, branch for branch (arm_config imported from it): NLL EM T' = rowNorm(xi + kappa);
+asymmetric EM T' = rowNorm(D(T; R) + kappa) with the EMA teacher R' = beta R + (1 - beta) T' in probability space
+after every M-step (beta = 2^(-1/h)); oracle teacher R = T_true[a, pi, pi] fixed. One full-sequence pass per
+iteration with T and R fixed; kappa = 0.002; no Viterbi, no ground truth except the oracle arm. EMPacked is validated
+against em_core.EM, CHMM and distillation.replay_terms (validate_packed.py).
+
+Storage: history.jsonl (scalars of T_k every iteration, train_em.py's fields + teacher step); full checkpoints
+iteration=K.npz (T, R) at RETAIN, at convergence (converged.npz) and at the last iteration; latest.npz (rotating,
+atomic) every `latest_every` iterations for resumption. Assignment statistics (metrics.Metrics.assignment's I_norm,
+effective clones, near-unused, plus per-symbol I_x / H(S | X = x)) on the training stream at every retained checkpoint
+-> assignment.jsonl. Converged: max(|T' - T|, |R' - R|) < tol for `patience` consecutive iterations; recorded at the
+streak's first iteration (training continues to --iterations).
+
+<jax python> scripts/em_prob/room_train.py --problem <dir> --arm nll [--iterations 20000]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import em_core as ec  # noqa: E402
+import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
+from train_em import KAPPA, arm_config  # noqa: E402
+
+RETAIN = (0, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 20000)
+TOL, PATIENCE = 1e-9, 100
+
+
+def build(E, P, cfg):
+    """train_em.py's iterate with E.counts(I, q) == EM.scatter(EM.resp(I, q))."""
+    n = E.n
+    T = jnp.asarray(P["T0"]); R = T
+    if cfg["teacher"] == "oracle":
+        R = jnp.asarray(ec.oracle_tensor(P["T_true"], P["pi"]))
+        qO = E.infer(R)["q_next"]
+    beta = cfg["beta"]
+
+    @jax.jit
+    def iterate(T, R):
+        if cfg["method"] == "nll":
+            Tn, s = E.step_nll(T)
+        elif cfg["teacher"] == "oracle":
+            I = E.infer(T); C = E.counts(I, qO); kl, nlls = E.kl_terms(I, qO)
+            total, nll = kl.sum() / n, nlls.sum() / n
+            Tn = E.m_step(C); s = dict(nll=nll, total=total, latent=total - nll, surrogate_map_objective=total - KAPPA * jnp.sum(jnp.log(T)) / n)
+        else:
+            Tn, s = E.step_asym(T, R)
+        bc = jnp.clip(jnp.sum(jnp.sqrt(T * Tn), -1), 0., 1.)
+        s = dict(s, step_fr=jnp.sqrt(jnp.sum((2 * jnp.arccos(bc)) ** 2)), step_maxabs=jnp.abs(Tn - T).max(),
+                 teacher_student_tv=0.5 * jnp.abs(R - T).sum(-1).mean())
+        if cfg["teacher"] == "ema":
+            Rn = beta * R + (1 - beta) * Tn
+        else:
+            Rn = R
+        return Tn, Rn, dict(s, teacher_step_maxabs=jnp.abs(Rn - R).max())
+    return T, R, iterate
+
+
+class Assignment:
+    """metrics.Metrics.assignment on the training stream (filtering posteriors f_{t+1}, t >= 0), from EMPacked.infer."""
+
+    def __init__(self, E, P):
+        self.E, self.L = E, E.L; self.pos = np.asarray(P["pos"]); co = np.asarray(P["clone_obs"]); sym = np.asarray(P["sym_of_pos"])
+        self.co = co; self.blocks = [(np.flatnonzero(co == s), np.flatnonzero(sym == s)) for s in np.unique(co)]
+        ps = np.bincount(self.pos[1:], minlength=len(sym)) / (len(self.pos) - 1); self.H_x = {}; self.H_SX = 0.
+        for I, Sx in self.blocks:
+            px = ps[Sx].sum(); q = ps[Sx] / px; h = float(-(q[q > 0] * np.log(q[q > 0])).sum())
+            self.H_x[int(co[I][0])] = h; self.H_SX += px * h
+        self._fnext = jax.jit(lambda T: (lambda I: I["p"] / jnp.exp(I["logc"])[:, None])(E.infer(T)))
+
+    def __call__(self, T):
+        fn = np.asarray(self._fnext(jnp.asarray(T))); L = self.L; K = len(self.co)
+        J = np.zeros((K, int(self.pos.max()) + 1)); cells = self.pos[1:]
+        for m in range(L.M):
+            ok = L.vdst[:, m]; np.add.at(J, (L.dst[ok, m], cells[ok]), fn[ok, m])
+        J /= len(cells)
+        I_tot, eff, unused, per = 0., {}, 0, {}
+        for I, Sx in self.blocks:
+            B = J[np.ix_(I, Sx)]; px = B.sum()
+            if px <= 0:
+                continue
+            Bn = B / px; oz = Bn.sum(1); os_ = Bn.sum(0); m = Bn > 0
+            Ix = float((Bn[m] * np.log(Bn[m] / np.outer(oz, os_)[m])).sum()); I_tot += px * Ix
+            s = int(self.co[I][0]); h = -(oz[oz > 0] * np.log(oz[oz > 0])).sum(); eff[s] = float(np.exp(h))
+            per[s] = Ix / self.H_x[s] if self.H_x[s] > 0 else None; unused += int((oz < 0.1 / len(I)).sum())
+        return dict(I_norm=I_tot / self.H_SX, I_norm_per_symbol=per, eff_clones_per_symbol=eff, near_unused=unused)
+
+
+def save(path, **arrays):
+    tmp = path.with_name("." + path.name + ".tmp.npz"); np.savez(tmp, **arrays); os.replace(tmp, path)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--problem", required=True); p.add_argument("--arm", required=True)
+    p.add_argument("--iterations", type=int, default=20000); p.add_argument("--stats", default="gemm")
+    p.add_argument("--latest-every", type=int, default=500)
+    args = p.parse_args()
+    pd = Path(args.problem).resolve(); P = dict(np.load(pd / "problem.npz")); cfg = arm_config(args.arm)
+    d = pd / "runs" / args.arm; d.mkdir(parents=True, exist_ok=True)
+    L = ec.layout(P["x"], P["a"], P["clone_obs"]); E = ec.EMPacked(L, kappa=KAPPA, stats=args.stats); n = E.n
+    retain = sorted(set(k for k in RETAIN if k <= args.iterations) | {args.iterations})
+    config = dict(arm=args.arm, **cfg, kappa=KAPPA, iterations=args.iterations, transitions=n, observations=len(P["x"]),
+                  problem=str((pd / "problem.npz").resolve()), implementation="em_core.EMPacked", stats=args.stats,
+                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] == "ema" else cfg["teacher"],
+                  ema_space="probability", ema_rule="R <- beta R + (1 - beta) T_new after every EM iteration",
+                  initial_state="uniform over C(x_0), fixed", float="float64", jax=jax.__version__, retained=retain,
+                  convergence=dict(tol=TOL, patience=PATIENCE, quantity="max(|T_{k+1} - T_k|, |R_{k+1} - R_k|)"))
+    (d / "config.json").write_text(json.dumps(config, indent=1))
+    T, R, iterate = build(E, P, cfg); A = Assignment(E, P)
+    start, state = 0, dict(streak=0, converged_at=None)
+    if (d / "latest.npz").exists():
+        z = np.load(d / "latest.npz"); start = int(z["iteration"]); T, R = jnp.asarray(z["T"]), jnp.asarray(z["R"])
+        state = json.loads(str(z["state"]))
+        for f in ("history.jsonl", "assignment.jsonl"):
+            if (d / f).exists():
+                keep = []
+                for l in (d / f).read_text().splitlines():
+                    try:                                         # a line cut short by an interruption is dropped
+                        if json.loads(l)["iteration"] < start:
+                            keep.append(l)
+                    except (json.JSONDecodeError, KeyError):
+                        pass
+                (d / f).write_text("".join(l + "\n" for l in keep))
+    t0 = time.perf_counter(); comp = iterate.lower(T, R).compile(); compile_s = time.perf_counter() - t0
+    hist = (d / "history.jsonl").open("a"); asg = (d / "assignment.jsonl").open("a")
+    started = time.perf_counter()
+
+    def keep(k, T, R):
+        save(d / f"iteration={k}.npz", T=np.asarray(T), R=np.asarray(R), iteration=k)
+        asg.write(json.dumps(dict(iteration=k, **A(T))) + "\n"); asg.flush()
+
+    if start == 0:
+        keep(0, T, R)
+    else:                                                    # a resumed run: restore assignment rows of retained checkpoints <= start
+        done_rows = {json.loads(l)["iteration"] for l in (d / "assignment.jsonl").read_text().splitlines() if l.strip()} \
+            if (d / "assignment.jsonl").exists() else set()
+        for k in retain:
+            if k <= start and k not in done_rows and (d / f"iteration={k}.npz").exists():
+                asg.write(json.dumps(dict(iteration=k, **A(np.load(d / f"iteration={k}.npz")["T"]))) + "\n")
+        asg.flush()
+    for k in range(start, args.iterations):
+        Tn, Rn, s = comp(T, R)
+        rec = {key: float(v) for key, v in s.items()}; rec.update(iteration=k, seconds=time.perf_counter() - started)
+        if not np.isfinite(rec["nll"]):
+            raise FloatingPointError(f"non-finite objective at iteration {k}")
+        hist.write(json.dumps(rec) + "\n")
+        if state["converged_at"] is None:
+            if max(rec["step_maxabs"], rec["teacher_step_maxabs"]) < TOL:
+                state["streak"] += 1
+                if state["streak"] == PATIENCE:
+                    state["converged_at"] = k - PATIENCE + 1
+                    save(d / "converged.npz", T=np.asarray(T), R=np.asarray(R), iteration=k,
+                         first_converged_iteration=state["converged_at"])
+            else:
+                state["streak"] = 0
+        T, R = Tn, Rn
+        if k + 1 in retain:
+            keep(k + 1, T, R); hist.flush()
+        if (k + 1) % args.latest_every == 0 or k + 1 == args.iterations:
+            hist.flush(); save(d / "latest.npz", T=np.asarray(T), R=np.asarray(R), iteration=k + 1, state=json.dumps(state))
+    hist.close(); asg.close()
+    (d / "done.json").write_text(json.dumps(dict(iterations=args.iterations, compile_seconds=compile_s,
+                                                 train_seconds=time.perf_counter() - started, resumed_from=start,
+                                                 converged_at=state["converged_at"]), indent=1))
+
+
+if __name__ == "__main__":
+    main()
