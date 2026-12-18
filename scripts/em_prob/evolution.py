@@ -30,6 +30,7 @@ import metrics as mt  # noqa: E402
 import prob_core as pc  # noqa: E402
 
 OUT = ROOT / "results/diagnostics/em_prob_space_l23"
+RUNS = dict(em="runs", grad="runs_grad")   # grad: train_grad.py (GradCSCG, Adam on logits, 20k)
 MECH = ROOT / "results/diagnostics/jepa_mechanism_l23/runs"
 TRANS = ROOT / "results/diagnostics/transverse_intervention_l23/runs"
 ADAM = dict(nll=MECH / "nll", hl040=MECH / "jepa", hl080=MECH / "hl080", hl160=MECH / "hl160", imm=MECH / "ema000",
@@ -43,8 +44,8 @@ def softmax(W):
 
 
 def load(source, arm, it):
-    if source == "em":
-        z = np.load(OUT / "runs" / arm / f"iteration={it}.npz"); return z["T"], z["R"]
+    if source in ("em", "grad"):
+        z = np.load(OUT / RUNS[source] / arm / f"iteration={it}.npz"); return z["T"], z["R"]
     z = np.load(ADAM[arm] / "seed=0" / f"iteration={it}.npz")
     R = z["teacher"] if "teacher" in z.files else None
     if R is not None and not np.allclose(R.sum(-1), 1, atol=1e-8):
@@ -53,14 +54,14 @@ def load(source, arm, it):
 
 
 def iterations(source, arm):
-    d = OUT / "runs" / arm if source == "em" else ADAM[arm] / "seed=0"
+    d = OUT / RUNS[source] / arm if source in RUNS else ADAM[arm] / "seed=0"
     return sorted(int(f.stem.split("=")[1]) for f in d.glob("iteration=*.npz"))
 
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--source", required=True); ap.add_argument("--arm", required=True)
     ap.add_argument("--max-iteration", type=int, default=None); args = ap.parse_args()
-    P = np.load(OUT / "problem_seed=0.npz"); n_obs = len(P["x"]) if args.source == "em" else 5000
+    P = np.load(OUT / "problem_seed=0.npz"); n_obs = len(P["x"]) if args.source in ("em", "grad") else 5000
     x, a, pos = P["x"][:n_obs], P["a"][:n_obs - 1], P["pos"][:n_obs]
     E = ec.EM(ec.layout(x, a, P["clone_obs"])); M = mt.Metrics(P["clone_obs"], x, a, pos, P["sym_of_pos"])
     f = OUT / "evolution" / f"{args.source}_{args.arm}.json"; f.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +78,7 @@ def main():
             prev = (it, S, T, R, None, next(r for r in rows if r["iteration"] == it)); continue
         row = dict(iteration=it, train_nll=-S.loglik / E.n, **M.all(T))
         RP = None
-        if R is not None and not (args.source == "em" and args.arm == "nll"):
+        if R is not None and not (args.source in ("em", "grad") and args.arm == "nll"):
             RP = pc.Post(E, R)
             row["teacher"] = dict(train_nll=-RP.loglik / E.n, traj_kl_student_teacher=pc.trajectory_kl(S, RP) / E.n,
                                   traj_kl_teacher_student=pc.trajectory_kl(RP, S) / E.n,

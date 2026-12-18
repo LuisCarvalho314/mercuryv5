@@ -261,7 +261,7 @@ def main():
     args = ap.parse_args()
     import evolution as evo
     import metrics as mt
-    P = np.load(OUT / "problem_seed=0.npz"); n_obs = len(P["x"]) if args.source == "em" else 5000
+    P = np.load(OUT / "problem_seed=0.npz"); n_obs = len(P["x"]) if args.source in ("em", "grad") else 5000
     x, a, pos = P["x"][:n_obs], P["a"][:n_obs - 1], P["pos"][:n_obs]
     E = ec.EM(ec.layout(x, a, P["clone_obs"])); Mt = mt.Metrics(P["clone_obs"], x, a, pos, P["sym_of_pos"])
     D = Directional(E, walks=Mt.walks, proj=Mt.proj)
@@ -273,7 +273,7 @@ def main():
         if f.exists() or it not in have:
             continue
         t0 = time.perf_counter(); T, R = evo.load(args.source, args.arm, it)
-        if (args.source == "em" and args.arm == "nll") or args.arm == "oracle":
+        if (args.source in ("em", "grad") and args.arm == "nll") or args.arm == "oracle":
             R = None                                  # NLL arm has no training teacher; oracle arm's teacher is the oracle
         res = analyse(E, D, Mt, T, R, R_or, P["clone_obs"], np.random.default_rng([0, it]), n_random=args.random,
                       save_npz=d / f"iteration={it}_tensors.npz")
