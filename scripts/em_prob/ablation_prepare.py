@@ -9,11 +9,14 @@ Sources (one trajectory each, rand_prob 0.8, both sensors, generate_data, 36,001
   6 x 6     em_rooms/N6/seed={s}/problem.npz (room_prepare.py, 36,000 transitions). The seed-0 36,000 condition is the
             existing smoke-test run (identical data, T0 and implementation): its retained checkpoints, histories and
             evaluations are copied into N6_n36000/seed=0.
+  7 x 7, 9 x 5  (--envs N7 R9x5) em_rooms/src36k/{N7|R9x5}/seed={s}/problem.npz: room_prepare.prepare_level at
+            level 27 (7 x 7) / 33 (9 x 5, LEVEL.rect_room_level), 36,001 observations, same recipe as 6 x 6
+            (vocabulary, ground-truth clones, T0 = softmax(initial_logits(seed, 4, K)), T_true, pi).
 A condition of n transitions keeps x[:n+1], a[:n], pos[:n+1]; clones, T0, T_true and pi are unchanged, so the
 initial tensor is identical across sizes and arms. Coverage is recomputed for each prefix.
 Coverage: per-(action, cell) visit counts N_sa saved in problem.npz; summary and the visitation distributions
 (per-cell and per-(action, cell) counts, quantiles) in problem.json.
-Output: em_rooms/{L23|N6}_n{n}/seed={s}/problem.{npz,json}; copies only, existing results are untouched.
+Output: em_rooms/{L23|N6|N7|R9x5}_n{n}/seed={s}/problem.{npz,json}; copies only, existing results are untouched.
 
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/ablation_prepare.py --seeds 0 1 2
 """
@@ -99,6 +102,19 @@ def room_source(N, seed=0):
     return P, dict(environment=f"{N}x{N} empty room", sources=meta["sources"], full_problem=str((d / "problem.npz").relative_to(ROOT)))
 
 
+ROOM_LEVELS = {"N7": (27, "7x7 empty room"), "R9x5": (33, "9x5 empty room")}
+
+
+def level_source(tag, seed):
+    from room_prepare import prepare_level
+    level, name = ROOM_LEVELS[tag]
+    from maze_environment.LEVEL import levels
+    assert len(levels[level]) - 2 == int(name.split("x")[1].split()[0]) and len(levels[level][0]) - 2 == int(name.split("x")[0])
+    d = prepare_level(level, seed, 36001, OUT / "src36k" / tag / f"seed={seed}", OUT, dict(environment=name))
+    P = dict(np.load(d / "problem.npz")); meta = json.loads((d / "problem.json").read_text())
+    return P, dict(environment=name, level=level, sources=meta["sources"], full_problem=str((d / "problem.npz").relative_to(ROOT)))
+
+
 def write_prefix(tag, P, meta, n, seed):
     d = OUT / f"{tag}_n{n}/seed={seed}"; d.mkdir(parents=True, exist_ok=True)
     if (d / "problem.npz").exists():
@@ -143,9 +159,16 @@ def import_n6_seed0(d):
 
 def main():
     import argparse
-    p = argparse.ArgumentParser(); p.add_argument("--seeds", type=int, nargs="+", default=[0]); args = p.parse_args()
+    p = argparse.ArgumentParser(); p.add_argument("--seeds", type=int, nargs="+", default=[0])
+    p.add_argument("--envs", nargs="+", default=["L23", "N6"], choices=["L23", "N6", *ROOM_LEVELS]); args = p.parse_args()
     made = []
     for seed in args.seeds:
+        for tag in (t for t in args.envs if t in ROOM_LEVELS):
+            P, m = level_source(tag, seed)
+            for n in SIZES:
+                made.append(write_prefix(tag, P, m, n, seed))
+        if "L23" not in args.envs and "N6" not in args.envs:
+            continue
         src, meta = l23_source(seed)
         for n in SIZES + ((19999,) if seed == 0 else ()):
             made.append(write_prefix("L23", src, meta, n, seed))

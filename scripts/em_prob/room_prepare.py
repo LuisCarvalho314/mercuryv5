@@ -45,10 +45,15 @@ def problem_dir(N, seed, out=OUT):
 
 
 def prepare(N, seed, out=OUT):
-    d = problem_dir(N, seed, out); d.mkdir(parents=True, exist_ok=True)
+    return prepare_level(empty_room_level(N), seed, PER_STATE * N * N + 1, problem_dir(N, seed, out), out, dict(N=N))
+
+
+def prepare_level(level, seed, steps, d, out=OUT, label=None):
+    """Problem of any empty-room level with `steps` observations into directory d (prepare() = the N x N case)."""
+    d = Path(d); d.mkdir(parents=True, exist_ok=True)
     if (d / "problem.npz").exists():
         return d
-    level = empty_room_level(N); n_cells = N * N; steps = PER_STATE * n_cells + 1
+    label = dict(label or {})
     generate_data(level=level, seed=seed, rand_prob=RAND_PROB, num_steps=steps, valid_trajectories_only=False,
                   random_start=True, output_root=str(Path(out) / "datasets"), reuse_existing=True, agent_sensors_list=SENSORS)
     files = {}
@@ -64,8 +69,7 @@ def prepare(N, seed, out=OUT):
     a = act.argmax(1)[1:]                                                  # source aligned: a[t] causes x[t + 1]
     obs = frames["cardinal"].select([c for c in frames["cardinal"].columns if c.startswith("observation_")]).to_numpy()
     car = frames["cartesian"].select([c for c in frames["cartesian"].columns if c.startswith("observation_")]).to_numpy()
-    positions, raw = cell_observations(level); cell_sym, vocabulary = to_indices(raw)
-    assert len(positions) == n_cells
+    positions, raw = cell_observations(level); cell_sym, vocabulary = to_indices(raw); n_cells = len(positions)
     x = map_to_indices(vocabulary, obs).astype(np.int64)
     pidx = {tuple(int(v) for v in p): i for i, p in enumerate(np.asarray(positions))}
     pos = np.array([pidx[tuple(int(v) for v in c)] for c in car])
@@ -81,8 +85,8 @@ def prepare(N, seed, out=OUT):
     interior = int(np.argmax(counts))
     np.savez(d / "problem.npz", x=x, a=a, clone_obs=clone_obs, n_sym=n_sym, T0=T0, W0=W0, pos=pos, T_true=T_true,
              sym_of_pos=np.asarray(cell_sym), pi=pi, obs_uniques=np.asarray(vocabulary), positions=np.asarray(positions),
-             level=level, N=N, seed=seed, N_sa=N_sa)
-    meta = dict(N=N, seed=seed, level=level, rand_prob=RAND_PROB, observations=len(x), transitions=len(a), cells=n_cells,
+             level=level, seed=seed, N_sa=N_sa, **{k: v for k, v in label.items() if k == "N"})
+    meta = dict(**label, seed=seed, level=level, rand_prob=RAND_PROB, observations=len(x), transitions=len(a), cells=n_cells,
                 clones=K, clones_per_symbol=counts.tolist(), interior_symbol=interior, interior_cells=int(counts[interior]),
                 sources={k: dict(file=str(f.relative_to(ROOT)), sha256=hashlib.sha256(f.read_bytes()).hexdigest())
                          for k, f in files.items()},

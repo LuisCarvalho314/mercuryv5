@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]; OUT = ROOT / "results/diagnostics/em_rooms"; REP = OUT / "dataset_size"
-ENVS = (("L23", "8x5 (level 23)"), ("N6", "6x6"))
+ENVS = (("L23", "8x5 (level 23)"), ("N6", "6x6"), ("N7", "7x7"), ("R9x5", "9x5"))
 SIZES = (5000, 10000, 20000, 36000); ARMS = ("nll", "hl040", "hl080", "hl160", "oracle")
 COLOURS = dict(zip(ARMS, ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac")))       # validated default slots 1-5
 METRICS = ("S_TV_A", "heldout_similarity", "nonself_similarity", "macro_similarity", "heldout_nll_bits", "purity",

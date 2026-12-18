@@ -20,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[2] / "results/diagnostics/em_rooms"
-ENVS = (("L23", "8x5 (level 23)"), ("N6", "6x6")); SIZES = (5000, 10000, 20000, 36000)
+ENVS = (("L23", "8x5 (level 23)"), ("N6", "6x6"), ("N7", "7x7"), ("R9x5", "9x5")); SIZES = (5000, 10000, 20000, 36000)
 ARMS = ("nll", "hl040", "hl080", "hl160", "oracle")
 COLOURS = dict(zip(ARMS, ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac")))       # validated default slots 1-5
 ROWS = (("S_TV_A", "S_TV^A"), ("interior_purity", "interior purity"), ("purity", "clone purity"),
