@@ -24,8 +24,10 @@ and each student is decoded with the inference its own training objective uses (
 
 Checkpoints are read only. Records: <OUT>/evaluation_v5_training_matched/<source>/<arm>/...;
 summary: <OUT>/evaluation_v5_training_matched/summary.json.
+--rand-prob p (default 0.1) changes only the walk policy; records and summary then go to
+<arm>/<output_name>/ and summary_<output_name>.json (cscg_distillation_matched_eval.output_name).
 
-.venv/bin/python scripts/em_prob/matched_eval.py
+.venv/bin/python scripts/em_prob/matched_eval.py [--rand-prob 0.8]
 """
 from __future__ import annotations
 
@@ -69,8 +71,8 @@ def vocabulary(walks, P):
     return np.array([inv[s] for s in range(int(P["n_sym"]))])
 
 
-def smoother_record(T, n_clones, obs_u, act_u, walks, gt, source):
-    protocol = v5.EvaluationV5Protocol(**{k: getattr(dm.protocol_for(LEVEL, 1), k)
+def smoother_record(T, n_clones, obs_u, act_u, walks, gt, source, budget):
+    protocol = v5.EvaluationV5Protocol(**{k: getattr(dm.protocol_for(LEVEL, 1, *budget), k)
                                           for k in v5.EvaluationV5Protocol.__dataclass_fields__
                                           if k not in ("schema_version", "protocol_name", "decoder",
                                                        "decoder_configuration_source", "online_inference_mode",
@@ -78,7 +80,7 @@ def smoother_record(T, n_clones, obs_u, act_u, walks, gt, source):
                                                        "batch_size_source", "batch_overlap_samples",
                                                        "batch_construction", "posterior_inference",
                                                        "overlap_metric_policy")})
-    assert protocol.walk_cache_key() == dm.protocol_for(LEVEL, 1).walk_cache_key()
+    assert protocol.walk_cache_key() == dm.protocol_for(LEVEL, 1, *budget).walk_cache_key()
     snap = dict(T=T, n_clones=n_clones, obs_uniques=obs_u, action_uniques=act_u, meta=dict(observed_samples=N_TRAIN))
     started = time.perf_counter()
     decoded, fit, inference = v5.evaluate_frozen_cscg_snapshot(snapshot=snap, walk_data=walks, batch_size=N_TRAIN,
@@ -94,20 +96,25 @@ def smoother_record(T, n_clones, obs_u, act_u, walks, gt, source):
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser(); ap.add_argument("--rand-prob", type=float, default=dm.CANONICAL_BUDGET[2])
+    budget = (*dm.CANONICAL_BUDGET[:2], float(ap.parse_args().rand_prob))
+    # canonical budget keeps its original paths; any other policy gets its own sub-directory and summary
+    sub = "" if budget == dm.CANONICAL_BUDGET else dm.output_name(*budget)
     P = dict(np.load(OUT / "problem_seed=0.npz"))
     n_clones = np.bincount(P["clone_obs"]).astype(np.int64); act_u = np.eye(4)
-    walks, gt, source = dm.level_context(LEVEL, EVAL, None, dm.CANONICAL_BUDGET)
+    walks, gt, source = dm.level_context(LEVEL, EVAL, None, budget)
     obs_u = vocabulary(walks, P)
-    summary = dict(walk_cache=source, budget=dm.CANONICAL_BUDGET, ground_truth_checksum=gt.get("checksum"), rows=[])
+    summary = dict(walk_cache=source, budget=budget, ground_truth_checksum=gt.get("checksum"), rows=[])
     for src, arms in ARMS.items():
         for arm in arms:
             T = np.load(RUNS[src] / arm / f"iteration={FINAL}.npz")["T"].astype(np.float64)
             folder = EVAL / src / arm
             if arm == "nll":
-                target = folder / "training_matched" / f"step={FINAL:05d}.json"
+                target = folder / sub / "training_matched" / f"step={FINAL:05d}.json"
                 if not target.exists():
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(json.dumps(smoother_record(T, n_clones, obs_u, act_u, walks, gt, source)))
+                    target.write_text(json.dumps(smoother_record(T, n_clones, obs_u, act_u, walks, gt, source, budget)))
                 rec = json.loads(target.read_text()); s = canonical_metrics(rec)
                 rows = [dict(decoder="training_matched", lag="full_walk", evaluation_seconds=rec["evaluation_seconds"],
                              **{m: s[m] for m in dm.METRICS})]
@@ -116,13 +123,13 @@ def main():
                 (folder / "rows.json").write_text(json.dumps([dict(level=LEVEL, seed=SEED, method="predictive")]))
                 np.savez(folder / "snapshots.npz", steps=np.array([FINAL]), n_clones=n_clones, T=T[None],
                          obs_uniques=obs_u, action_uniques=act_u)
-                rows = dm.evaluate_run(folder, N_TRAIN, "final", EVAL, {LEVEL: source})
+                rows = dm.evaluate_run(folder, N_TRAIN, "final", EVAL, {LEVEL: source}, budget)
             for r in rows:
                 summary["rows"].append(dict(source=src, arm=arm, **{k: r[k] for k in ("decoder", "lag")},
                                             **{m: r[m] for m in dm.METRICS}))
                 print(src, arm, r["decoder"], r["lag"], " ".join(f"{m}={r[m]:.4f}" for m in dm.METRICS
                                                                  if isinstance(r[m], float)), flush=True)
-    (EVAL / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
+    (EVAL / (f"summary_{sub}.json" if sub else "summary.json")).write_text(json.dumps(summary, indent=1, default=float))
 
 
 if __name__ == "__main__":

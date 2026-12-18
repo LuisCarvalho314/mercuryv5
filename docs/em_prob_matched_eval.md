@@ -59,6 +59,33 @@ How sensitive are these to the decoder? `evaluate_run` also writes its `filter` 
 
 At these final checkpoints the decoder choice is second order. The walk set and the learned tensor dominate.
 
+### 3b. Same evaluation with walk policy rand_prob 0.8
+
+`matched_eval.py --rand-prob 0.8` changes only the walk policy. Everything else is as in section 3: 100 × 10,000 steps, seed 0, the same training-matched decoders and the same metric.
+- Walk cache: `evaluation-v5-online-matched-v1-6d0247b7a8261baa`.
+- Ground-truth checksum: `22e57b6a20b99c56`.
+- Records: `<arm>/evaluation_v5_training_matched_p0.8/`, plus `summary_evaluation_v5_training_matched_p0.8.json`.
+- The rand 0.1 records above are unchanged.
+
+| Arm | EM S_TV^A | EM precision | grad S_TV^A | grad precision |
+|---|---|---|---|---|
+| nll (full-walk posterior) | 0.8498 | 0.848 | 0.6529 | 0.696 |
+| imm (lag 1) | 0.8493 | 0.770 | — | — |
+| hl040 (lag 1) | 0.9994 | 0.9993 | 0.8479 | 0.755 |
+| hl080 (lag 1) | 0.9994 | 0.9993 | 0.9459 | 0.879 |
+| hl160 (lag 1) | 0.9994 | 0.9993 | 0.9448 | 0.879 |
+| oracle (lag 1) | 0.9994 | 0.9993 | 0.9994 | 0.9993 |
+
+What changes at rand 0.8:
+- The EM EMA and oracle arms are unaffected, because they recover the true graph.
+- Every imperfect tensor scores lower than at rand 0.1:
+  - EM nll: 0.961 → 0.850;
+  - grad nll: 0.703 → 0.653;
+  - grad hl040: 0.962 → 0.848;
+  - grad hl080 / hl160: 0.986 → 0.946 / 0.945.
+- The values are close to the common causal-filter (Proj) canonical similarities in section 4 (1 − TV: 0.856, 0.658, 0.866, 0.952, 0.951), which use the same rand 0.8 policy on 10 × 500 walks. So the gap between section 3 and section 4 is mostly the walk policy, not the decoder.
+- Decoder sensitivity is still small. Lag 0 vs lag 1 leaves S_TV^A within 0.0002, and only latent precision moves, by ≤ 0.018.
+
 ## 4. Separate analysis: common causal filter (Proj), unchanged
 
 These numbers come from the existing comparison (`final_grad_vs_em.json`, `docs/grad_vs_em_l23.md`).
@@ -101,6 +128,7 @@ The largest single change from v1 to canonical is occupancy weighting by N_ai, e
 
 ```
 .venv/bin/python scripts/em_prob/matched_eval.py      # training-matched evaluation-v5 (this note, section 3)
+.venv/bin/python scripts/em_prob/matched_eval.py --rand-prob 0.8   # section 3b
 .venv/bin/python scripts/em_prob/original_stv.py      # v1 recomputation (section 5)
 ```
 
