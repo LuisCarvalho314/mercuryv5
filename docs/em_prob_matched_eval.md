@@ -86,6 +86,40 @@ What changes at rand 0.8:
 - The values are close to the common causal-filter (Proj) canonical similarities in section 4 (1 − TV: 0.856, 0.658, 0.866, 0.952, 0.951), which use the same rand 0.8 policy on 10 × 500 walks. So the gap between section 3 and section 4 is mostly the walk policy, not the decoder.
 - Decoder sensitivity is still small. Lag 0 vs lag 1 leaves S_TV^A within 0.0002, and only latent precision moves, by ≤ 0.018.
 
+### 3c. Held-out TV at rand_prob 0.8, leave-one-walk-in calibration
+
+`scripts/em_prob/heldout_loo.py` uses the same 100 walks (rand 0.8), decoders and checkpoints as 3b.
+
+**Metric.** The existing held-out hard TV is used unchanged: `deep_cscg_dynamics_eval.cell_metrics`, branch `heldout_hard`.
+- Each clone maps to the cell it co-occurs with most in calibration.
+- Clones unseen in calibration go to the unmatched column.
+- Source weights come from all decoded clones on the test walks.
+- The projection is `dd.soft_projection`.
+- The TV is occupancy-weighted against the geometric cell dynamics (checked equal to the empirical T_GT on observed rows), with N_ai from the test walks.
+
+**Mappings.** For each walk c, the correspondence is built from walk c alone and evaluated on the other 99 walks, giving 100 mappings per checkpoint.
+
+**Decoding.** Each checkpoint is decoded once and cached in `heldout_loo_p0.8/decoded/`. Every cache reproduces the stored 3b canonical S_TV^A to 1e-9. Results: `heldout_loo_p0.8/summary.json`, which also holds per-mapping rows.
+
+| Arm | Decoder | held-out TV, mean ± SD over 100 mappings [min, max] | non-self TV | clones mapped / decoded in test (of 40) | cells covered by the map (of 40) | test source mass on mapped clones |
+|---|---|---|---|---|---|---|
+| EM nll | full-walk | 0.1796 ± 0.0015 [0.1785, 0.1862] | 0.180 | 38–39 / 39 | 37 | 0.99997 (min 0.99994) |
+| EM imm | lag 1 | 0.2590 ± 0.0011 [0.2584, 0.2635] | 0.248 | 38 / 38 | 36–37 | 1 |
+| EM hl040 / hl080 / hl160 / oracle | lag 1 | 0.0013 ± 0.0000 | 0.0013 | 40 / 40 | 40 | 1 |
+| grad nll | full-walk | 0.3392 ± 0.0034 [0.3359, 0.3496] | 0.347 | 31 / 31 | 30–31 | 1 |
+| grad hl040 | lag 1 | 0.2670 ± 0.0017 [0.2644, 0.2757] | 0.267 | 38 / 38 | 36–37 | 1 |
+| grad hl080 | lag 1 | 0.1332 ± 0.0005 [0.1326, 0.1342] | 0.122 | 39 / 39 | 39 | 1 |
+| grad hl160 | lag 1 | 0.1332 ± 0.0004 [0.1327, 0.1339] | 0.122 | 39 / 39 | 39 | 1 |
+| grad oracle | lag 1 | 0.0013 ± 0.0000 | 0.0013 | 40 / 40 | 40 | 1 |
+
+What the table shows:
+- **A single calibration walk is enough.** Each 10,000-step walk visits all 40 cells. Every clone the decoder uses on the test walks is mapped. The only exception is EM nll, where in about half the mappings one rarely decoded clone is missing from the calibration walk (≤ 0.006 % of test source mass). Variability across calibration walks is therefore small: SD ≤ 0.0034, and the worst mapping is ≤ 0.011 above the mean.
+- **Cells left uncovered are not a calibration effect.** They are cells whose clones were merged into another cell's clones by training. They are identical across mappings.
+- **Held-out TV is decoder-sensitive, unlike canonical S_TV^A.** EM imm (lag 1) and EM nll (full walk) have the same tensor but differ by 0.08 here. The lag-1 decoder uses only 38 of the clones, against 39 for the smoother.
+- **The ranking is unchanged:**
+
+  > EM asymmetric = oracle (0.0013) < grad hl080 ≈ hl160 (0.133) < EM nll (0.180) < EM imm (0.259) ≈ grad hl040 (0.267) < grad nll (0.339)
+
 ## 4. Separate analysis: common causal filter (Proj), unchanged
 
 These numbers come from the existing comparison (`final_grad_vs_em.json`, `docs/grad_vs_em_l23.md`).
@@ -129,6 +163,7 @@ The largest single change from v1 to canonical is occupancy weighting by N_ai, e
 ```
 .venv/bin/python scripts/em_prob/matched_eval.py      # training-matched evaluation-v5 (this note, section 3)
 .venv/bin/python scripts/em_prob/matched_eval.py --rand-prob 0.8   # section 3b
+.venv/bin/python scripts/em_prob/heldout_loo.py                     # section 3c (after 3b)
 .venv/bin/python scripts/em_prob/original_stv.py      # v1 recomputation (section 5)
 ```
 
