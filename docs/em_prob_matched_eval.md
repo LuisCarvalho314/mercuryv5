@@ -101,24 +101,26 @@ What changes at rand 0.8:
 
 **Decoding.** Each checkpoint is decoded once and cached in `heldout_loo_p0.8/decoded/`. Every cache reproduces the stored 3b canonical S_TV^A to 1e-9. Results: `heldout_loo_p0.8/summary.json`, which also holds per-mapping rows.
 
-| Arm | Decoder | held-out TV, mean ± SD over 100 mappings [min, max] | non-self TV | clones mapped / decoded in test (of 40) | cells covered by the map (of 40) | test source mass on mapped clones |
+| Arm | Decoder | held-out similarity 1 − TV, mean ± SD over 100 mappings [min, max] | non-self similarity | clones mapped / decoded in test (of 40) | cells covered by the map (of 40) | test source mass on mapped clones |
 |---|---|---|---|---|---|---|
-| EM nll | full-walk | 0.1796 ± 0.0015 [0.1785, 0.1862] | 0.180 | 38–39 / 39 | 37 | 0.99997 (min 0.99994) |
-| EM imm | lag 1 | 0.2590 ± 0.0011 [0.2584, 0.2635] | 0.248 | 38 / 38 | 36–37 | 1 |
-| EM hl040 / hl080 / hl160 / oracle | lag 1 | 0.0013 ± 0.0000 | 0.0013 | 40 / 40 | 40 | 1 |
-| grad nll | full-walk | 0.3392 ± 0.0034 [0.3359, 0.3496] | 0.347 | 31 / 31 | 30–31 | 1 |
-| grad hl040 | lag 1 | 0.2670 ± 0.0017 [0.2644, 0.2757] | 0.267 | 38 / 38 | 36–37 | 1 |
-| grad hl080 | lag 1 | 0.1332 ± 0.0005 [0.1326, 0.1342] | 0.122 | 39 / 39 | 39 | 1 |
-| grad hl160 | lag 1 | 0.1332 ± 0.0004 [0.1327, 0.1339] | 0.122 | 39 / 39 | 39 | 1 |
-| grad oracle | lag 1 | 0.0013 ± 0.0000 | 0.0013 | 40 / 40 | 40 | 1 |
+| EM nll | full-walk | 0.8204 ± 0.0015 [0.8138, 0.8215] | 0.820 | 38–39 / 39 | 37 | 0.99997 (min 0.99994) |
+| EM imm | lag 1 | 0.7410 ± 0.0011 [0.7365, 0.7416] | 0.752 | 38 / 38 | 36–37 | 1 |
+| EM hl040 / hl080 / hl160 / oracle | lag 1 | 0.9987 ± 0.0000 [0.9987, 0.9987] | 0.999 | 40 / 40 | 40 | 1 |
+| grad nll | full-walk | 0.6608 ± 0.0034 [0.6504, 0.6641] | 0.653 | 31 / 31 | 30–31 | 1 |
+| grad hl040 | lag 1 | 0.7330 ± 0.0017 [0.7243, 0.7356] | 0.734 | 38 / 38 | 36–37 | 1 |
+| grad hl080 | lag 1 | 0.8668 ± 0.0005 [0.8658, 0.8674] | 0.878 | 39 / 39 | 39 | 1 |
+| grad hl160 | lag 1 | 0.8668 ± 0.0004 [0.8661, 0.8673] | 0.878 | 39 / 39 | 39 | 1 |
+| grad oracle | lag 1 | 0.9987 ± 0.0000 [0.9987, 0.9987] | 0.999 | 40 / 40 | 40 | 1 |
 
 What the table shows:
-- **A single calibration walk is enough.** Each 10,000-step walk visits all 40 cells. Every clone the decoder uses on the test walks is mapped. The only exception is EM nll, where in about half the mappings one rarely decoded clone is missing from the calibration walk (≤ 0.006 % of test source mass). Variability across calibration walks is therefore small: SD ≤ 0.0034, and the worst mapping is ≤ 0.011 above the mean.
+- **A single calibration walk is enough.** Each 10,000-step walk visits all 40 cells. Every clone the decoder uses on the test walks is mapped. The only exception is EM nll, where in about half the mappings one rarely decoded clone is missing from the calibration walk (≤ 0.006 % of test source mass). Variability across calibration walks is therefore small: SD ≤ 0.0034, and the worst mapping is ≤ 0.011 below the mean similarity.
 - **Cells left uncovered are not a calibration effect.** They are cells whose clones were merged into another cell's clones by training. They are identical across mappings.
-- **Held-out TV is decoder-sensitive, unlike canonical S_TV^A.** EM imm (lag 1) and EM nll (full walk) have the same tensor but differ by 0.08 here. The lag-1 decoder uses only 38 of the clones, against 39 for the smoother.
+- **Held-out TV is decoder-sensitive, unlike canonical S_TV^A.** EM imm (lag 1, 0.741) and EM nll (full walk, 0.820) have the same tensor but differ by 0.08 in similarity here. The lag-1 decoder uses only 38 of the clones, against 39 for the smoother.
 - **The ranking is unchanged:**
 
-  > EM asymmetric = oracle (0.0013) < grad hl080 ≈ hl160 (0.133) < EM nll (0.180) < EM imm (0.259) ≈ grad hl040 (0.267) < grad nll (0.339)
+  > EM asymmetric = oracle (0.9987) > grad hl080 ≈ hl160 (0.867) > EM nll (0.820) > EM imm (0.741) ≈ grad hl040 (0.733) > grad nll (0.661)
+
+  The TVs are 1 − these values; they are also in `summary.json`.
 
 ## 4. Separate analysis: common causal filter (Proj), unchanged
 
