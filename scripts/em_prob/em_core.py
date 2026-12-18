@@ -206,3 +206,118 @@ def fisher_rao_rows(T1, T2):
     """Per-row categorical Fisher-Rao geodesic distance 2 arccos(sum sqrt(p q)) [A, K]."""
     bc = np.clip(np.sum(np.sqrt(np.asarray(T1) * np.asarray(T2)), -1), 0., 1.)
     return 2 * np.arccos(bc)
+
+
+class EMPacked:
+    """Memory-efficient full-sequence EM with the same inference, statistics and updates as EM (validated against EM,
+    CHMM Baum-Welch and distillation.replay_terms): no [n, M, M] array is formed.
+
+    Blocks are gathered once per distinct (action, x_t, x_{t+1}) triple, G [S, M, M] (S <= 4 n_sym^2), and indexed per
+    step inside the forward / backward lax.scan (exact full-sequence messages; only [n, M] messages are stored). Since
+    B_t = G[seg_t], the per-triple sum of the responsibilities f_t(i) B_t(i, j) r_t(j) (r = q_target / p) is
+    G[s] * (sum_{t in s} f_t r_t^T), accumulated by `stats`:
+      'gemm'     transitions sorted by triple once (static), one [M, n_s] @ [n_s, M] product per triple
+      'chunked'  lax.scan over fixed chunks of `chunk` transitions, segment_sum of the chunk's outer products
+      'scan'     lax.scan over transitions, acc[seg_t] += f_t r_t^T
+    The tensors T (and R) are fixed for the whole pass; one M-step per call, exactly as EM.step_nll / EM.step_asym.
+    """
+
+    def __init__(self, L: Layout, kappa: float = 0.002, stats: str = "gemm", chunk: int = 1024):
+        self.L, self.kappa, self.stats, self.chunk = L, float(kappa), stats, int(chunk)
+        K, M, n = L.n_states, L.M, len(L.act)
+        n_sym = L.clone_obs.max() + 1; counts = np.bincount(L.clone_obs, minlength=n_sym)
+        starts = np.r_[0, np.cumsum(counts)][:-1]; r = np.arange(M)
+        ids = starts[:, None] + np.minimum(r[None, :], counts[:, None] - 1); valid = r[None, :] < counts[:, None]
+        sa, sx, sy = L.seg_a, L.seg_x, L.seg_y
+        g_a, g_src, g_dst = jnp.asarray(sa), jnp.asarray(ids[sx]), jnp.asarray(ids[sy])
+        sval = jnp.asarray((valid[sx][:, :, None] & valid[sy][:, None, :]).astype(float))           # [S, M, M]
+        flat = (sa[:, None, None] * K * K + ids[sx][:, :, None] * K + ids[sy][:, None, :])
+        flat_j, sval_j = jnp.asarray(flat.reshape(-1)), sval.reshape(-1)
+        seg = jnp.asarray(L.seg); init = jnp.asarray(L.init); S = L.n_seg
+        last = jnp.asarray(L.vdst[-1], dtype=jnp.float64)
+        order = np.argsort(L.seg, kind="stable"); bounds = np.r_[0, np.cumsum(np.bincount(L.seg, minlength=S))]
+        order_j = jnp.asarray(order)
+        n_pad = -n % self.chunk; seg_pad = jnp.asarray(np.r_[L.seg, np.zeros(n_pad, int)].reshape(-1, self.chunk))
+
+        def gather(T):
+            return T[g_a[:, None, None], g_src[:, :, None], g_dst[:, None, :]] * sval                   # [S, M, M]
+
+        def forward(G):
+            def step(f, s):
+                p = f @ G[s]; c = p.sum()
+                return p / c, (f, p, c)
+            fN, (fs, ps, cs) = lax.scan(step, init, seg)
+            return fs, ps, cs, fN
+
+        def backward(G):
+            def step(b, s):
+                nb = G[s] @ b; nb = nb / nb.sum()
+                return nb, b
+            b0, bnext = lax.scan(step, last, seg, reverse=True)
+            return b0, bnext
+
+        def infer(T):
+            G = gather(T)
+            fs, ps, cs, fN = forward(G)
+            b0, bnext = backward(G)
+            q0 = init * b0; q0 = q0 / q0.sum()
+            fnext = ps / cs[:, None]
+            qn = fnext * bnext; qn = qn / qn.sum(-1, keepdims=True)
+            return dict(G=G, f=fs, p=ps, logc=jnp.log(cs), q_next=qn, q0=q0)
+
+        def outer_sums(f, r):                                                                          # [S, M, M]
+            if self.stats == "gemm":
+                fo, ro = f[order_j], r[order_j]
+                return jnp.stack([fo[bounds[s]:bounds[s + 1]].T @ ro[bounds[s]:bounds[s + 1]] for s in range(S)])
+            if self.stats == "chunked":
+                fc = jnp.concatenate([f, jnp.zeros((n_pad, M))]).reshape(-1, self.chunk, M)
+                rc = jnp.concatenate([r, jnp.zeros((n_pad, M))]).reshape(-1, self.chunk, M)
+
+                def step(acc, inp):
+                    fb, rb, sb = inp
+                    return acc + jax.ops.segment_sum(fb[:, :, None] * rb[:, None, :], sb, num_segments=S), None
+                acc, _ = lax.scan(step, jnp.zeros((S, M, M)), (fc, rc, seg_pad))
+                return acc
+            if self.stats == "scan":
+                def step(acc, inp):
+                    ft, rt, st = inp
+                    return acc.at[st].add(ft[:, None] * rt[None, :]), None
+                acc, _ = lax.scan(step, jnp.zeros((S, M, M)), (f, r, seg))
+                return acc
+            raise ValueError(self.stats)
+
+        def counts(I, q_target):
+            """Dense [A, K, K] sum_t f_t(i) B_t(i, j) q_target(j) / p_{t+1}(j)  (== EM.scatter(EM.resp(I, q_target)))."""
+            ratio = jnp.where(q_target > 0, q_target / jnp.where(I["p"] > 0, I["p"], 1.), 0.)
+            per = I["G"] * outer_sums(I["f"], ratio)
+            return jnp.zeros(4 * K * K).at[flat_j].add(per.reshape(-1) * sval_j).reshape(4, K, K)
+
+        def kl_terms(I, q_target):
+            lq = jnp.log(jnp.where(q_target > 0, q_target, 1.)); lp = jnp.log(jnp.where(I["p"] > 0, I["p"], 1.))
+            kl = jnp.sum(jnp.where(q_target > 0, q_target * (lq - lp), 0.), -1)
+            return kl, -I["logc"]
+
+        def m_step(C):
+            C = C + self.kappa
+            return C / C.sum(-1, keepdims=True)
+
+        def prior_term(T):
+            return -self.kappa * jnp.sum(jnp.log(T))
+
+        def step_nll(T):
+            I = infer(T)
+            C = counts(I, I["q_next"])
+            nll = -I["logc"].sum() / n
+            return m_step(C), dict(nll=nll, map_objective=nll + prior_term(T) / n)
+
+        def step_asym(T, R):
+            I = infer(T); IR = infer(R)
+            C = counts(I, IR["q_next"])
+            kl, nlls = kl_terms(I, IR["q_next"])
+            total, nll = kl.sum() / n, nlls.sum() / n
+            return m_step(C), dict(nll=nll, total=total, latent=total - nll, teacher_nll=-IR["logc"].sum() / n,
+                                   surrogate_map_objective=total + prior_term(T) / n)
+
+        self.infer, self.counts, self.kl_terms, self.m_step = jax.jit(infer), jax.jit(counts), jax.jit(kl_terms), jax.jit(m_step)
+        self.step_nll, self.step_asym = jax.jit(step_nll), jax.jit(step_asym)
+        self.n = n
