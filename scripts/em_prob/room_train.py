@@ -34,6 +34,8 @@ Fisher-Rao teacher modes (fisher_rao.py; optional, selected by arm name; existin
   (s_t = 0 -> h_min); clipped to [h_min, h_max] before beta_t = 2^(-1/h_t); alpha_t = 1 - beta_t, arithmetic or
   geodesic interpolation. h_ref, s_ref, h_min, h_max from fr_movement_config.json. Logs unclipped / clipped half-life,
   beta_t, bound flags; cumulative log2 retention sum log2 beta_t (host side). Dense checkpoints as above.
+  Suffix _unbounded: h_min = 0, h_max = inf (the ideal rule; distance s_t = 0 -> h = inf, beta = 1, teacher unchanged;
+  stability s_t = 0 -> h = 0, beta = 0, teacher = student).
   Diagnostics (every iteration, for these runs only; computed by a separate jitted function after the update, so the
   training computation itself is untouched): D_FR student step s_k, teacher step u_k, separation before (d_k) and after
   (l_k) the teacher update, interpolation fraction, the rule's budget and whether it binds, cumulative path lengths.
@@ -91,10 +93,12 @@ def run_config(arm):
             value, setting = float(c[key]), f"calibrated {key}"
         return dict(method="asym", teacher=rule, beta=None, half_life=None, fr_log=True, **{key: value}, fr_setting=setting,
                     fr_config=dict(file=FR_CONFIG.name, calibrated=float(c[key]), calibration=c.get("calibration")))
-    if arm in MOVEMENT:
-        c = json.loads(MOVEMENT_CONFIG.read_text()); _, hyp, interp = arm.split("_")
+    mv = re.fullmatch(r"movement_(distance|stability)_(arithmetic|geodesic)(_unbounded)?", arm)
+    if mv:
+        c = json.loads(MOVEMENT_CONFIG.read_text()); hyp, interp, unb = mv.groups()
+        lo, hi = (0., float("inf")) if unb else (float(c["h_min"]), float(c["h_max"]))
         return dict(method="asym", teacher="movement", hypothesis=hyp, interpolation=interp, beta=None, half_life=None,
-                    h_ref=float(c["h_ref"]), s_ref=float(c["s_ref"]), h_min=float(c["h_min"]), h_max=float(c["h_max"]),
+                    h_ref=float(c["h_ref"]), s_ref=float(c["s_ref"]), h_min=lo, h_max=hi, bounded=not unb,
                     fr_log=True, dense=DENSE, movement_config=dict(file=MOVEMENT_CONFIG.name, **c))
     m = re.fullmatch(r"adaptive_(arithmetic|geodesic)_hl(\d+)", arm)
     if m:
