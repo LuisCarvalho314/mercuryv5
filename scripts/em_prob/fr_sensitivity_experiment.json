@@ -1,0 +1,17 @@
+{
+ "description": "Fisher-Rao teacher parameter sensitivity, seed 0 first (level 23, 10,000 transitions, 20,000 iterations); promising settings then validated on seeds 1-2",
+ "problem": "results/diagnostics/em_rooms/L23_n10000/seed=0",
+ "priority_order": ["geo_hl010", "geo_hl020", "geo_hl040", "hl010_frlog", "hl020_frlog", "fr_lag_qtr", "fr_lag_half", "fr_step_qtr", "fr_step_half", "fr_relative_k1", "fr_relative_k2"],
+ "families": {
+  "geodesic_ema": {"geo_hl010": 10, "geo_hl020": 20, "geo_hl040": 40, "geo_hl080": "80 (existing)"},
+  "arithmetic_ema_controls": {"hl010_frlog": 10, "hl020_frlog": 20, "hl040": "40 (existing)", "hl080": "80 (existing)", "hl160": "160 (existing)"},
+  "fr_lag": {"fr_lag_qtr": "delta/4", "fr_lag_half": "delta/2", "fr_lag": "delta (existing)"},
+  "fr_step": {"fr_step_qtr": "rho/4", "fr_step_half": "rho/2", "fr_step": "rho (existing)"},
+  "fr_relative": {"fr_relative_k1": 1, "fr_relative_k2": 2, "fr_relative": "kappa_rel 0.882 (existing)"}
+ },
+ "reference_values": "fr_teacher_config.json (delta 0.42780, rho 0.0028010, kappa_rel 0.88250; unchanged)",
+ "hl010_frlog / hl020_frlog": "arithmetic EMA, unchanged rule, plus Fisher-Rao diagnostics (no existing runs at this configuration)",
+ "recovery": "confirmed by evaluation: canonical S_TV_A >= 0.99 at a retained checkpoint and final held-out similarity >= 0.99; runs not recovering by 20,000 iterations are censored",
+ "emergence_diagnostics": "fr_emergence.py: deterministic replay of each EMA run (arithmetic and geodesic), counterfactual arithmetic and geodesic teacher updates from the same (R_k, T_{k+1}) each iteration, iterations 0-5000",
+ "launch": "room_sweep.py --problems <problem> --arms geo_hl010 geo_hl020 geo_hl040 hl010_frlog hl020_frlog fr_lag_qtr fr_lag_half fr_step_qtr fr_step_half fr_relative_k1 fr_relative_k2 --train-slots 4 --eval-slots 2 --single-thread --status sweep_status_fr_sensitivity.json"
+}
