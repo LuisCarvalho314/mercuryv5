@@ -94,7 +94,7 @@ def run_summary(seed, arm, d):
     z = d["z"]; st = d["st"]; s_end = d["sched"][-1]; it = z["iteration"].astype(int)
     ds = z["F01"] - z["F00"]; dt = z["F11"] - z["F01"]
     seq_k = {r["iteration"]: r for r in d["sched"]}
-    return dict(seed=seed, arm=arm, recovered=st["recovery"] is not None, recovery=st["recovery"], plateau=st["plateau"],
+    return dict(seed=seed, arm=arm, recovered=(st["recovery"] is not None) if st["steps"] else None,   # None: no structural evaluation exists recovery=st["recovery"], plateau=st["plateau"],
                 converged=st["converged"], final_S_TV_A=st["final_S"], heldout_full=st["heldout_full"],
                 final=dict(train={k: s_end["train"][k] for k in ("F", "S", "G", "G_info", "G_lag", "G_int", "H_tL", "H_sC")},
                            heldout={k: s_end["heldout"][k] for k in ("F", "S", "G", "G_info", "G_lag", "G_int", "H_tL", "H_sC")},
