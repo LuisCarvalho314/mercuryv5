@@ -1,0 +1,9 @@
+{
+ "description": "FR-adaptive EMA (arithmetic and geodesic interpolation): level 23, 10,000 transitions, seeds 0-2, 20,000 iterations",
+ "rule": "d = D_FR(R, T'); beta_t = max(beta_min, 1 - rho / d); alpha_t = 1 - beta_t; beta_min = 2^(-1/h_min); rho = fr_teacher_config.json rho (0.0028010, not recalibrated)",
+ "arms": {"adaptive_arithmetic_hl020": ["arithmetic", 20], "adaptive_arithmetic_hl040": ["arithmetic", 40], "adaptive_geodesic_hl020": ["geodesic", 20], "adaptive_geodesic_hl040": ["geodesic", 40]},
+ "note": "alpha_t = min(rho / d, 1 - beta_min): while the cap binds the geodesic variant is identical to fr_step (verified bit for bit); the minimum half-life only acts once d < rho / (1 - beta_min)",
+ "reused_baselines": ["nll", "hl010_frlog (s0)", "hl020_frlog (s0)", "hl040", "hl080", "hl160", "geo_hl080", "fr_step", "oracle"],
+ "dense_checkpoints": "every 250 iterations to 5,000 (runs/<arm>/dense/), canonical S_TV_A under the common full decoder (fr_dense_eval.py)",
+ "launch": "room_sweep.py --problems L23_n10000/seed={0,1,2} --arms adaptive_arithmetic_hl020 adaptive_arithmetic_hl040 adaptive_geodesic_hl020 adaptive_geodesic_hl040 --train-slots 4 --eval-slots 2 --single-thread --status sweep_status_fr_adaptive.json"
+}
