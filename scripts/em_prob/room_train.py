@@ -13,6 +13,18 @@ effective clones, near-unused, plus per-symbol I_x / H(S | X = x)) on the traini
 -> assignment.jsonl. Converged: max(|T' - T|, |R' - R|) < tol for `patience` consecutive iterations; recorded at the
 streak's first iteration (training continues to --iterations).
 
+Fisher-Rao teacher modes (fisher_rao.py; optional, selected by arm name; existing arms run the unchanged code path):
+  geo_hlXXX    R' = Geo(R, T'; 1 - beta)                       same timescale as hlXXX, geodesic instead of arithmetic
+  fr_lag       R' = Geo(R, T'; max(0, 1 - delta / d))           d = D_FR(R, T'); separation kept <= delta
+  fr_step      R' = Geo(R, T'; min(1, rho / d))                 teacher movement <= rho per iteration
+  fr_relative  R' = Geo(R, T'; min(1, kappa_rel s / d))         movement <= kappa_rel x student step s = D_FR(T, T')
+  The teacher update is at the same point as the arithmetic EMA's (after the M-step); delta, rho and kappa_rel are
+  frozen in fr_teacher_config.json (calibrated on the arithmetic hl080 reference, fr_calibrate.py).
+  <arm>_frlog  the existing arm unchanged, plus the Fisher-Rao diagnostics (the calibration reference run).
+  Diagnostics (every iteration, for these runs only; computed by a separate jitted function after the update, so the
+  training computation itself is untouched): D_FR student step s_k, teacher step u_k, separation before (d_k) and after
+  (l_k) the teacher update, interpolation fraction, the rule's budget and whether it binds, cumulative path lengths.
+
 <jax python> scripts/em_prob/room_train.py --problem <dir> --arm nll [--iterations 20000]
 """
 from __future__ import annotations
@@ -29,12 +41,29 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import em_core as ec  # noqa: E402
+import fisher_rao as fr  # noqa: E402
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 from train_em import KAPPA, arm_config  # noqa: E402
 
 RETAIN = (0, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 20000)
 TOL, PATIENCE = 1e-9, 100
+FR_CONFIG = HERE / "fr_teacher_config.json"
+FR_RULES = ("fr_lag", "fr_step", "fr_relative")
+
+
+def run_config(arm):
+    """arm_config of train_em.py, extended with the optional Fisher-Rao teacher modes; fr_log = Fisher-Rao diagnostics."""
+    if arm.endswith("_frlog"):
+        return dict(arm_config(arm[:-len("_frlog")]), fr_log=True)
+    if arm.startswith("geo_hl"):
+        h = float(arm[len("geo_hl"):]); b = 2 ** (-1 / h)
+        return dict(method="asym", teacher="geo", beta=b, half_life=h, fr_log=True)
+    if arm in FR_RULES:
+        c = json.loads(FR_CONFIG.read_text()); key = dict(fr_lag="delta", fr_step="rho", fr_relative="kappa_rel")[arm]
+        return dict(method="asym", teacher=arm, beta=None, half_life=None, fr_log=True, **{key: float(c[key])},
+                    fr_config=dict(file=FR_CONFIG.name, **{k: v for k, v in c.items() if k in ("calibration", key)}))
+    return dict(arm_config(arm), fr_log=False)
 
 
 def build(E, P, cfg):
@@ -61,10 +90,29 @@ def build(E, P, cfg):
                  teacher_student_tv=0.5 * jnp.abs(R - T).sum(-1).mean())
         if cfg["teacher"] == "ema":
             Rn = beta * R + (1 - beta) * Tn
+        elif cfg["teacher"] in ("geo",) + FR_RULES:
+            d = fr.distance(R, Tn)
+            if cfg["teacher"] == "geo":
+                lam = jnp.asarray(1 - beta); budget = None; active = None
+            elif cfg["teacher"] == "fr_lag":
+                lam = fr.lag_fraction(d, cfg["delta"]); budget = cfg["delta"]; active = (d > cfg["delta"]) * 1.
+            elif cfg["teacher"] == "fr_step":
+                lam = fr.step_fraction(d, cfg["rho"]); budget = cfg["rho"]; active = (d > cfg["rho"]) * 1.
+            else:
+                sk = fr.distance(T, Tn); budget = cfg["kappa_rel"] * sk
+                lam = fr.relative_fraction(d, sk, cfg["kappa_rel"]); active = (d > budget) * 1.
+            Rn = fr.geodesic(R, Tn, lam)
+            s = dict(s, fr_lambda=lam, **({} if budget is None else dict(fr_budget=budget, fr_rule_active=active)))
         else:
             Rn = R
         return Tn, Rn, dict(s, teacher_step_maxabs=jnp.abs(Rn - R).max())
     return T, R, iterate
+
+
+def fr_diagnostics():
+    """D_FR student step, teacher step, separation before / after the teacher update (one jitted call, after the step)."""
+    return jax.jit(lambda T, R, Tn, Rn: dict(fr_student_step=fr.distance(T, Tn), fr_teacher_step=fr.distance(R, Rn),
+                                             fr_sep_before=fr.distance(R, Tn), fr_sep_after=fr.distance(Rn, Tn)))
 
 
 class Assignment:
@@ -107,22 +155,23 @@ def main():
     p.add_argument("--iterations", type=int, default=20000); p.add_argument("--stats", default="gemm")
     p.add_argument("--latest-every", type=int, default=500)
     args = p.parse_args()
-    pd = Path(args.problem).resolve(); P = dict(np.load(pd / "problem.npz")); cfg = arm_config(args.arm)
+    pd = Path(args.problem).resolve(); P = dict(np.load(pd / "problem.npz")); cfg = run_config(args.arm)
     d = pd / "runs" / args.arm; d.mkdir(parents=True, exist_ok=True)
     L = ec.layout(P["x"], P["a"], P["clone_obs"]); E = ec.EMPacked(L, kappa=KAPPA, stats=args.stats); n = E.n
     retain = sorted(set(k for k in RETAIN if k <= args.iterations) | {args.iterations})
     config = dict(arm=args.arm, **cfg, kappa=KAPPA, iterations=args.iterations, transitions=n, observations=len(P["x"]),
                   problem=str((pd / "problem.npz").resolve()), implementation="em_core.EMPacked", stats=args.stats,
-                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] == "ema" else cfg["teacher"],
+                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] in ("ema", "geo") + FR_RULES else cfg["teacher"],
                   ema_space="probability", ema_rule="R <- beta R + (1 - beta) T_new after every EM iteration",
                   initial_state="uniform over C(x_0), fixed", float="float64", jax=jax.__version__, retained=retain,
                   convergence=dict(tol=TOL, patience=PATIENCE, quantity="max(|T_{k+1} - T_k|, |R_{k+1} - R_k|)"))
     (d / "config.json").write_text(json.dumps(config, indent=1))
     T, R, iterate = build(E, P, cfg); A = Assignment(E, P)
-    start, state = 0, dict(streak=0, converged_at=None)
+    start, state = 0, dict(streak=0, converged_at=None, fr_cum_student=0., fr_cum_teacher=0.)
+    diag = fr_diagnostics() if cfg["fr_log"] else None
     if (d / "latest.npz").exists():
         z = np.load(d / "latest.npz"); start = int(z["iteration"]); T, R = jnp.asarray(z["T"]), jnp.asarray(z["R"])
-        state = json.loads(str(z["state"]))
+        state = dict(state, **json.loads(str(z["state"])))
         for f in ("history.jsonl", "assignment.jsonl"):
             if (d / f).exists():
                 keep = []
@@ -153,6 +202,12 @@ def main():
     for k in range(start, args.iterations):
         Tn, Rn, s = comp(T, R)
         rec = {key: float(v) for key, v in s.items()}; rec.update(iteration=k, seconds=time.perf_counter() - started)
+        if diag is not None:
+            g = {key: float(v) for key, v in diag(T, R, Tn, Rn).items()}
+            state["fr_cum_student"] += g["fr_student_step"]; state["fr_cum_teacher"] += g["fr_teacher_step"]
+            rec.update(g, fr_cum_student=state["fr_cum_student"], fr_cum_teacher=state["fr_cum_teacher"])
+            if cfg["teacher"] == "ema":
+                rec["fr_lambda"] = 1 - cfg["beta"]
         if not np.isfinite(rec["nll"]):
             raise FloatingPointError(f"non-finite objective at iteration {k}")
         hist.write(json.dumps(rec) + "\n")
