@@ -105,9 +105,10 @@ def recovery(k, n, z=1.959964):
 
 
 def main():
+    global OUT, REP, ENVS, SIZES
     p = argparse.ArgumentParser(); p.add_argument("--root", type=Path); p.add_argument("--allocation", default="GT")
     p.add_argument("--sizes", type=int, nargs="+", default=list(SIZES)); p.add_argument("--progress", action="store_true")
-    args = p.parse_args(); global OUT, REP, ENVS, SIZES
+    args = p.parse_args()
     if args.progress:
         return progress(args.root.resolve())
     SIZES = tuple(args.sizes)
