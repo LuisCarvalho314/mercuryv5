@@ -1,0 +1,9 @@
+{
+ "description": "Arithmetic FR-step (2x2 factorial control: interpolation geometry x movement policy): level 23, 10,000 transitions, seeds 0-2, 20,000 iterations",
+ "arm": "fr_step_arith",
+ "rule": "R' = (1 - lam) R + lam T'; lam = max lam in [0, 1] with D_FR(R, R') <= rho (bisection, 64 steps); lam = 1 if D_FR(R, T') <= rho",
+ "rho": "fr_teacher_config.json rho = 0.002801010493309935 (identical to geodesic fr_step; not recalibrated)",
+ "factorial": {"arithmetic, fixed EMA": "hl080", "geodesic, fixed EMA": "geo_hl080", "geodesic, FR-step": "fr_step", "arithmetic, FR-step": "fr_step_arith"},
+ "reused": ["hl080", "geo_hl080", "fr_step"],
+ "launch": "room_sweep.py --problems L23_n10000/seed={0,1,2} --arms fr_step_arith --train-slots 3 --eval-slots 1 --single-thread --status sweep_status_fr_step_arith.json"
+}
