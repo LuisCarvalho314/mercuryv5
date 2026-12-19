@@ -74,3 +74,24 @@ def relative_fraction(d, s, kappa_rel):
     no student movement or coincident teacher and student -> no movement."""
     xp = _xp(d)
     return xp.where((d > 0) & (s > 0), xp.minimum(1., kappa_rel * s / xp.where(d > 0, d, 1.)), 0.)
+
+
+BISECT_ITERS = 64
+
+
+def arithmetic_step_fraction(P, Q, rho, iters=BISECT_ITERS):
+    """Largest lam in [0, 1] with distance(P, (1 - lam) P + lam Q) <= rho (arithmetic FR-step), by bisection.
+
+    lam = 1 when distance(P, Q) <= rho. Otherwise the returned lam is the feasible end of the bracket, so the constraint
+    always holds, and binds to within the bisection resolution 2^-iters in lam. Valid because the distance is
+    nondecreasing in lam along the segment: each row's Bhattacharyya coefficient sum_i sqrt(p_i ((1 - lam) p_i + lam q_i))
+    is concave in lam with derivative sum_i (q_i - p_i) / 2 <= 0 at lam = 0, hence nonincreasing on [0, 1].
+    """
+    xp = _xp(P)
+    d = distance(P, Q)
+    lo, hi = xp.zeros_like(d), xp.ones_like(d)
+    for _ in range(iters):
+        mid = (lo + hi) / 2
+        ok = distance(P, (1 - mid) * P + mid * Q) <= rho
+        lo, hi = xp.where(ok, mid, lo), xp.where(ok, hi, mid)
+    return xp.where(d <= rho, xp.ones_like(d), lo)

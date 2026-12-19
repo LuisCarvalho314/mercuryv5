@@ -17,6 +17,8 @@ Fisher-Rao teacher modes (fisher_rao.py; optional, selected by arm name; existin
   geo_hlXXX    R' = Geo(R, T'; 1 - beta)                       same timescale as hlXXX, geodesic instead of arithmetic
   fr_lag       R' = Geo(R, T'; max(0, 1 - delta / d))           d = D_FR(R, T'); separation kept <= delta
   fr_step      R' = Geo(R, T'; min(1, rho / d))                 teacher movement <= rho per iteration
+  fr_step_arith R' = (1 - lam) R + lam T', lam = max lam in [0, 1] with D_FR(R, R') <= rho (bisection; lam = 1 when
+               d <= rho); same calibrated rho as fr_step. Logs fr_lambda, equivalent half-life -1 / log2(1 - lam), cap flag.
   fr_relative  R' = Geo(R, T'; min(1, kappa_rel s / d))         movement <= kappa_rel x student step s = D_FR(T, T')
   The teacher update is at the same point as the arithmetic EMA's (after the M-step); delta, rho and kappa_rel are
   frozen in fr_teacher_config.json (calibrated on the arithmetic hl080 reference, fr_calibrate.py).
@@ -93,6 +95,11 @@ def run_config(arm):
             value, setting = float(c[key]), f"calibrated {key}"
         return dict(method="asym", teacher=rule, beta=None, half_life=None, fr_log=True, **{key: value}, fr_setting=setting,
                     fr_config=dict(file=FR_CONFIG.name, calibrated=float(c[key]), calibration=c.get("calibration")))
+    if arm == "fr_step_arith":
+        c = json.loads(FR_CONFIG.read_text())
+        return dict(method="asym", teacher="fr_step_arith", beta=None, half_life=None, fr_log=True, rho=float(c["rho"]),
+                    fr_setting="calibrated rho (same as fr_step)", dense=DENSE,
+                    fr_config=dict(file=FR_CONFIG.name, calibrated=float(c["rho"]), calibration=c.get("calibration")))
     mv = re.fullmatch(r"movement_(distance|stability)_(arithmetic|geodesic)(_unbounded)?", arm)
     if mv:
         c = json.loads(MOVEMENT_CONFIG.read_text()); hyp, interp, unb = mv.groups()
@@ -146,6 +153,11 @@ def build(E, P, cfg):
                 lam = fr.relative_fraction(d, sk, cfg["kappa_rel"]); active = (d > budget) * 1.
             Rn = fr.geodesic(R, Tn, lam)
             s = dict(s, fr_lambda=lam, **({} if budget is None else dict(fr_budget=budget, fr_rule_active=active)))
+        elif cfg["teacher"] == "fr_step_arith":
+            d = fr.distance(R, Tn); lam = fr.arithmetic_step_fraction(R, Tn, cfg["rho"])
+            Rn = (1 - lam) * R + lam * Tn
+            s = dict(s, fr_lambda=lam, fr_budget=jnp.asarray(cfg["rho"]), fr_rule_active=(d > cfg["rho"]) * 1.,
+                     fr_h_eff=jnp.where(lam < 1, -1. / jnp.log2(jnp.where(lam < 1, 1 - lam, .5)), 0.))
         elif cfg["teacher"] in ADAPTIVE:
             d = fr.distance(R, Tn); rho, bmin = cfg["rho"], cfg["beta_min"]; dsafe = jnp.where(d > 0, d, 1.)
             alpha = jnp.where(d > 0, jnp.minimum(rho / dsafe, 1. - bmin), 0.)
@@ -222,7 +234,7 @@ def main():
     retain = sorted(set(k for k in RETAIN if k <= args.iterations) | {args.iterations})
     config = dict(arm=args.arm, **cfg, kappa=KAPPA, iterations=args.iterations, transitions=n, observations=len(P["x"]),
                   problem=str((pd / "problem.npz").resolve()), implementation="em_core.EMPacked", stats=args.stats,
-                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] in ("ema", "geo", "movement") + FR_RULES + ADAPTIVE else cfg["teacher"],
+                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] in ("ema", "geo", "movement", "fr_step_arith") + FR_RULES + ADAPTIVE else cfg["teacher"],
                   ema_space="probability", ema_rule="R <- beta R + (1 - beta) T_new after every EM iteration",
                   initial_state="uniform over C(x_0), fixed", float="float64", jax=jax.__version__, retained=retain,
                   convergence=dict(tol=TOL, patience=PATIENCE, quantity="max(|T_{k+1} - T_k|, |R_{k+1} - R_k|)"))

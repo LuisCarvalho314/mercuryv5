@@ -133,6 +133,29 @@ def test_jax_matches_numpy():
     assert abs(float(lj) - fr.lag_fraction(d, 0.2)) < 1e-15 and abs(float(sj) - fr.step_fraction(d, 0.05)) < 1e-15
 
 
+
+def test_arithmetic_step_fraction():
+    """Arithmetic FR-step: constraint holds, binds to tolerance when d > rho, lam = 1 when d <= rho, rows stay
+    normalised, structural zeros (shared by both endpoints) stay zero, distance monotone along the segment."""
+    rng = np.random.default_rng(3)
+    for trial in range(20):
+        P = rng.dirichlet(np.full(12, 0.3), size=(4, 12)); Q = rng.dirichlet(np.full(12, 0.3), size=(4, 12))
+        P[..., :2] = 0; Q[..., :2] = 0; P /= P.sum(-1, keepdims=True); Q /= Q.sum(-1, keepdims=True)
+        d = fr.distance(P, Q)
+        for rho in (d * 0.01, d * 0.3, d * 0.9, d * 1.5):
+            lam = fr.arithmetic_step_fraction(P, Q, rho); R = (1 - lam) * P + lam * Q; u = fr.distance(P, R)
+            assert 0 <= lam <= 1 and u <= rho * (1 + 1e-12) + 1e-15, (lam, u, rho)
+            if d > rho:
+                assert abs(u - rho) <= 1e-9 * rho, (u, rho)
+            else:
+                assert lam == 1
+            assert np.allclose(R.sum(-1), 1, atol=1e-14) and np.all(R[..., :2] == 0) and np.all(R >= 0)
+        ls = np.linspace(0, 1, 101); ds = [fr.distance(P, (1 - l) * P + l * Q) for l in ls]
+        assert np.all(np.diff(ds) >= -1e-14)
+    import jax.numpy as jnp
+    lj = float(fr.arithmetic_step_fraction(jnp.asarray(P), jnp.asarray(Q), float(d * 0.3)))
+    assert abs(lj - fr.arithmetic_step_fraction(P, Q, d * 0.3)) < 1e-12
+
 if __name__ == "__main__":
     for name, f in list(globals().items()):
         if name.startswith("test_"):
