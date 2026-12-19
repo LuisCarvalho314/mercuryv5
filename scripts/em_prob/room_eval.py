@@ -266,6 +266,24 @@ def evaluate_runs(runs, which):
     return {**summary, **failed}
 
 
+def release(lock):
+    (lock / "pid").unlink(missing_ok=True); lock.rmdir()
+
+
+def acquire(lock):
+    """Take the run's lock directory; one left behind by an evaluator that no longer exists is taken over."""
+    try:
+        lock.mkdir(); (lock / "pid").write_text(str(os.getpid())); return True
+    except FileExistsError:
+        try:
+            os.kill(int((lock / "pid").read_text()), 0)
+        except ProcessLookupError:
+            release(lock)
+        except (FileNotFoundError, ValueError, PermissionError):
+            pass
+        return False
+
+
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--problem", required=True, nargs="+"); p.add_argument("--arm", required=True, nargs="+", help="one arm, or one per problem")
     p.add_argument("--which", choices=("both", "matched", "cross"), default="both")
@@ -280,16 +298,13 @@ def main():
     try:
         for d, arm in sorted((Path(d).resolve(), a) for d, a in zip(args.problem, arms)):
             lock = d / "eval" / arm / ".eval_lock"; lock.parent.mkdir(parents=True, exist_ok=True)
-            while True:                                          # one evaluator per run; a later one finds the work done
-                try:
-                    lock.mkdir(); break
-                except FileExistsError:
-                    time.sleep(10)
+            while not acquire(lock):                             # one evaluator per run; a later one finds the work done
+                time.sleep(10)
             locks.append(lock); runs.append((d, dict(np.load(d / "problem.npz")), arm))
         res = evaluate_runs(runs, args.which)
     finally:
         for lock in locks:
-            lock.rmdir()
+            release(lock)
     bad = False
     for (d, arm), r in res.items():
         if isinstance(r, Exception):
