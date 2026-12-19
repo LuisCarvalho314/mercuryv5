@@ -29,6 +29,11 @@ Fisher-Rao teacher modes (fisher_rao.py; optional, selected by arm name; existin
   per-iteration fields: beta_t, effective half-life, requested movement alpha d (actual = fr_teacher_step), regime
   (1 = FR cap determines beta_t, 0 = minimum half-life). Dense checkpoints every 250 iterations up to 5,000 in
   runs/<arm>/dense/ (outside the retained schedule, so room_eval's checkpoints are unchanged).
+  Student-movement-adaptive EMA  movement_{distance|stability}_{arithmetic|geodesic}: s_t = D_FR(T, T') (this
+  iteration's student update); distance: h_t = h_ref s_ref / s_t (s_t = 0 -> h_max); stability: h_t = h_ref s_t / s_ref
+  (s_t = 0 -> h_min); clipped to [h_min, h_max] before beta_t = 2^(-1/h_t); alpha_t = 1 - beta_t, arithmetic or
+  geodesic interpolation. h_ref, s_ref, h_min, h_max from fr_movement_config.json. Logs unclipped / clipped half-life,
+  beta_t, bound flags; cumulative log2 retention sum log2 beta_t (host side). Dense checkpoints as above.
   Diagnostics (every iteration, for these runs only; computed by a separate jitted function after the update, so the
   training computation itself is untouched): D_FR student step s_k, teacher step u_k, separation before (d_k) and after
   (l_k) the teacher update, interpolation fraction, the rule's budget and whether it binds, cumulative path lengths.
@@ -61,6 +66,8 @@ FR_CONFIG = HERE / "fr_teacher_config.json"
 FR_RULES = ("fr_lag", "fr_step", "fr_relative")
 ADAPTIVE = ("adaptive_arithmetic", "adaptive_geodesic")
 DENSE = tuple(range(250, 5001, 250))
+MOVEMENT = tuple(f"movement_{h}_{i}" for h in ("distance", "stability") for i in ("arithmetic", "geodesic"))
+MOVEMENT_CONFIG = HERE / "fr_movement_config.json"
 
 
 def run_config(arm):
@@ -84,6 +91,11 @@ def run_config(arm):
             value, setting = float(c[key]), f"calibrated {key}"
         return dict(method="asym", teacher=rule, beta=None, half_life=None, fr_log=True, **{key: value}, fr_setting=setting,
                     fr_config=dict(file=FR_CONFIG.name, calibrated=float(c[key]), calibration=c.get("calibration")))
+    if arm in MOVEMENT:
+        c = json.loads(MOVEMENT_CONFIG.read_text()); _, hyp, interp = arm.split("_")
+        return dict(method="asym", teacher="movement", hypothesis=hyp, interpolation=interp, beta=None, half_life=None,
+                    h_ref=float(c["h_ref"]), s_ref=float(c["s_ref"]), h_min=float(c["h_min"]), h_max=float(c["h_max"]),
+                    fr_log=True, dense=DENSE, movement_config=dict(file=MOVEMENT_CONFIG.name, **c))
     m = re.fullmatch(r"adaptive_(arithmetic|geodesic)_hl(\d+)", arm)
     if m:
         kind, h = m.group(1), float(m.group(2)); c = json.loads(FR_CONFIG.read_text())
@@ -138,6 +150,16 @@ def build(E, P, cfg):
             b = 1. - alpha
             s = dict(s, fr_lambda=alpha, fr_beta=b, fr_h_eff=jnp.where(alpha > 0, -jnp.log(2.) / jnp.log(jnp.where(alpha > 0, b, .5)), -1.),
                      fr_requested=alpha * d, fr_regime_cap=cap * 1., fr_budget=jnp.asarray(rho))
+        elif cfg["teacher"] == "movement":
+            st = fr.distance(T, Tn); hr, sr, lo, hi = cfg["h_ref"], cfg["s_ref"], cfg["h_min"], cfg["h_max"]
+            if cfg["hypothesis"] == "distance":
+                hu = jnp.where(st > 0, hr * sr / jnp.where(st > 0, st, 1.), jnp.inf)
+            else:
+                hu = hr * st / sr
+            h = jnp.clip(hu, lo, hi); b = 2. ** (-1. / h); alpha = 1. - b
+            Rn = (1 - alpha) * R + alpha * Tn if cfg["interpolation"] == "arithmetic" else fr.geodesic(R, Tn, alpha)
+            s = dict(s, fr_lambda=alpha, fr_beta=b, fr_h_unclipped=hu, fr_h_eff=h, fr_at_hmin=(hu <= lo) * 1., fr_at_hmax=(hu >= hi) * 1.,
+                     fr_requested=alpha * fr.distance(R, Tn))
         else:
             Rn = R
         return Tn, Rn, dict(s, teacher_step_maxabs=jnp.abs(Rn - R).max())
@@ -196,13 +218,13 @@ def main():
     retain = sorted(set(k for k in RETAIN if k <= args.iterations) | {args.iterations})
     config = dict(arm=args.arm, **cfg, kappa=KAPPA, iterations=args.iterations, transitions=n, observations=len(P["x"]),
                   problem=str((pd / "problem.npz").resolve()), implementation="em_core.EMPacked", stats=args.stats,
-                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] in ("ema", "geo") + FR_RULES + ADAPTIVE else cfg["teacher"],
+                  initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] in ("ema", "geo", "movement") + FR_RULES + ADAPTIVE else cfg["teacher"],
                   ema_space="probability", ema_rule="R <- beta R + (1 - beta) T_new after every EM iteration",
                   initial_state="uniform over C(x_0), fixed", float="float64", jax=jax.__version__, retained=retain,
                   convergence=dict(tol=TOL, patience=PATIENCE, quantity="max(|T_{k+1} - T_k|, |R_{k+1} - R_k|)"))
     (d / "config.json").write_text(json.dumps(config, indent=1))
     T, R, iterate = build(E, P, cfg); A = Assignment(E, P)
-    start, state = 0, dict(streak=0, converged_at=None, fr_cum_student=0., fr_cum_teacher=0.)
+    start, state = 0, dict(streak=0, converged_at=None, fr_cum_student=0., fr_cum_teacher=0., cum_log2_retention=0.)
     diag = fr_diagnostics() if cfg["fr_log"] else None
     if (d / "latest.npz").exists():
         z = np.load(d / "latest.npz"); start = int(z["iteration"]); T, R = jnp.asarray(z["T"]), jnp.asarray(z["R"])
@@ -243,6 +265,9 @@ def main():
             rec.update(g, fr_cum_student=state["fr_cum_student"], fr_cum_teacher=state["fr_cum_teacher"])
             if cfg["teacher"] == "ema":
                 rec["fr_lambda"] = 1 - cfg["beta"]
+            if cfg["teacher"] == "movement":                   # cumulative EMA retention prod beta_t (as log2), memory 1 / (1 - beta_t)
+                state["cum_log2_retention"] += float(np.log2(rec["fr_beta"]))
+                rec.update(cum_log2_retention=state["cum_log2_retention"], effective_memory=1. / max(1. - rec["fr_beta"], 1e-300))
         if not np.isfinite(rec["nll"]):
             raise FloatingPointError(f"non-finite objective at iteration {k}")
         hist.write(json.dumps(rec) + "\n")
