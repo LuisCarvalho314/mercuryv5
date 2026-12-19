@@ -220,9 +220,18 @@ class EMPacked:
       'chunked'  lax.scan over fixed chunks of `chunk` transitions, segment_sum of the chunk's outer products
       'scan'     lax.scan over transitions, acc[seg_t] += f_t r_t^T
     The tensors T (and R) are fixed for the whole pass; one M-step per call, exactly as EM.step_nll / EM.step_asym.
+
+    `inference` selects how the same exact messages are computed (temporal parallelisation of Hassan, Sarkka and
+    Garcia-Fernandez 2021 on the observation-conditioned blocks B_t; every product is rescaled, and the per-step scales
+    c_t = sum(f_t B_t) are recomputed from the normalised filter, so likelihoods are those of the sequential pass):
+      'sequential'   the lax.scan recursions above, O(n M^2) work, O(n) depth
+      'associative'  lax.associative_scan prefix (and reverse suffix) products, O(n M^3) work, O(log n) depth
+      'tree'         pairwise products up a binary tree once, then filter and backward VECTORS down it: one set of
+                     n - 1 matrix products shared by both passes, O(log n) depth
+    The two parallel forms hold [n, M, M] blocks.
     """
 
-    def __init__(self, L: Layout, kappa: float = 0.002, stats: str = "gemm", chunk: int = 1024):
+    def __init__(self, L: Layout, kappa: float = 0.002, stats: str = "gemm", chunk: int = 1024, inference: str = "sequential"):
         self.L, self.kappa, self.stats, self.chunk = L, float(kappa), stats, int(chunk)
         K, M, n = L.n_states, L.M, len(L.act)
         n_sym = L.clone_obs.max() + 1; counts = np.bincount(L.clone_obs, minlength=n_sym)
@@ -258,10 +267,59 @@ class EMPacked:
             b0, bnext = lax.scan(step, last, seg, reverse=True)
             return b0, bnext
 
+        def scaled(V, axes=(-1,)):
+            return V / V.sum(axes, keepdims=True)
+
+        def from_filter(B, fs):                                  # per-step predictions and scales of the normalised filter
+            ps = jnp.einsum("ti,tij->tj", fs, B); cs = ps.sum(-1)
+            return fs, ps, cs, ps[-1] / cs[-1]
+
+        def forward_associative(B):
+            P = lax.associative_scan(lambda a, b: scaled(a @ b, (-2, -1)), B)                          # B_0 ... B_t
+            return from_filter(B, jnp.concatenate([init[None], scaled(jnp.einsum("i,tij->tj", init, P[:-1]))]))
+
+        def backward_associative(B):
+            P = lax.associative_scan(lambda a, b: scaled(b @ a, (-2, -1)), B, reverse=True)            # B_t ... B_{n-1}
+            b = scaled(jnp.einsum("tij,j->ti", P, last))
+            return b[0], jnp.concatenate([b[1:], last[None]])
+
+        def tree_products(B):
+            levels = [B]
+            while len(levels[-1]) > 1:
+                C = levels[-1]; h = len(C) // 2; D = scaled(C[0:2 * h:2] @ C[1:2 * h:2], (-2, -1))
+                levels.append(jnp.concatenate([D, C[2 * h:]]) if len(C) % 2 else D)
+            return levels
+
+        def interleave(left, right):                             # left has one more entry when the level is odd
+            h = len(right); out = jnp.stack([left[:h], right], 1).reshape(2 * h, M)
+            return jnp.concatenate([out, left[h:]]) if len(left) > h else out
+
+        def forward_tree(levels, init=init):
+            f = init[None]                                       # filter at the start of every node
+            for C in levels[-2::-1]:
+                h = len(C) // 2; f = interleave(f, scaled(jnp.einsum("ti,tij->tj", f[:h], C[0:2 * h:2])))
+            return from_filter(levels[0], f)
+
+        def backward_tree(levels, last=last):
+            b = last[None]                                       # backward message at the end of every node
+            for C in levels[-2::-1]:
+                h = len(C) // 2; l = scaled(jnp.einsum("tij,tj->ti", C[1:2 * h:2], b[:h]))
+                b = interleave(jnp.concatenate([l, b[h:]]), b[:h])
+            return scaled(levels[0][0] @ b[0]), b
+
+        def messages(G):
+            if inference == "sequential":
+                return forward(G), backward(G)
+            B = G[seg]
+            if inference == "associative":
+                return forward_associative(B), backward_associative(B)
+            assert inference == "tree", inference
+            levels = tree_products(B)
+            return forward_tree(levels), backward_tree(levels)
+
         def infer(T):
             G = gather(T)
-            fs, ps, cs, fN = forward(G)
-            b0, bnext = backward(G)
+            (fs, ps, cs, fN), (b0, bnext) = messages(G)
             q0 = init * b0; q0 = q0 / q0.sum()
             fnext = ps / cs[:, None]
             qn = fnext * bnext; qn = qn / qn.sum(-1, keepdims=True)
@@ -320,6 +378,83 @@ class EMPacked:
             return m_step(C), dict(nll=nll, total=total, latent=total - nll, teacher_nll=-IR["logc"].sum() / n,
                                    surrogate_map_objective=total + prior_term(T) / n)
 
+        self.gather, self.messages, self.forward, self.backward = gather, messages, forward, backward
+        self.forward_associative, self.backward_associative = forward_associative, backward_associative
+        self.tree_products, self.forward_tree, self.backward_tree = tree_products, forward_tree, backward_tree; self.seg_j = seg
         self.infer, self.counts, self.kl_terms, self.m_step = jax.jit(infer), jax.jit(counts), jax.jit(kl_terms), jax.jit(m_step)
         self.step_nll, self.step_asym = jax.jit(step_nll), jax.jit(step_asym)
         self.n = n
+
+
+# --------------------------------------------------------------------------- batches of sequences
+def padded_clones(clone_obs):
+    """Clone ids [n_sym, M] of every symbol (padded with the last clone) and their validity mask."""
+    co = np.asarray(clone_obs, int); counts = np.bincount(co); starts = np.r_[0, np.cumsum(counts)][:-1]; r = np.arange(counts.max())
+    return starts[:, None] + np.minimum(r[None, :], counts[:, None] - 1), r[None, :] < counts[:, None]
+
+
+def batch_forward(G, seg, init, keep=lambda f, p, c, s: (f, p, c)):
+    """EMPacked's scaled forward recursion for B sequences at once: G [Q, M, M] blocks, seg [n, B] block of every step,
+    init [B, M]. Returns the final filter and the per-step outputs keep(f_t, f_t B_t, c_t, seg_t)."""
+    def step(f, s):
+        p = jnp.einsum("bi,bij->bj", f, G[s]); c = p.sum(-1)
+        return p / c[:, None], keep(f, p, c, s)
+    return lax.scan(step, init, seg)
+
+
+def batch_backward(G, seg, last, xs=None, keep=lambda b, x: b):
+    """The matching backward recursion; per-step outputs keep(beta_{t+1}, xs_t)."""
+    def step(b, inp):
+        s, x = inp; nb = jnp.einsum("bij,bj->bi", G[s], b)
+        return nb / nb.sum(-1, keepdims=True), keep(b, x)
+    return lax.scan(step, last, (seg, xs), reverse=True)
+
+
+class EMBatch:
+    """EMPacked's updates (gemm statistics) for B independent problems of one clone layout and one length in a single
+    compiled call. Every quantity has a leading problem axis; problems share nothing but the program, and the
+    sufficient statistics are accumulated separately from each problem's own sequence."""
+
+    def __init__(self, layouts, kappa: float = 0.002):
+        L = layouts[0]; B, K, M, n = len(layouts), L.n_states, L.M, len(L.act); self.n, self.kappa = n, float(kappa)
+        assert all(np.array_equal(l.clone_obs, L.clone_obs) and len(l.act) == n for l in layouts), "incompatible layouts"
+        ids, valid = padded_clones(L.clone_obs); n_sym = len(ids)
+        code = np.stack([l.a * n_sym * n_sym + l.x[:-1] * n_sym + l.x[1:] for l in layouts], 1); uniq, seg = np.unique(code, return_inverse=True)
+        seg = seg.reshape(n, B); S = len(uniq); sa, sx, sy = uniq // (n_sym * n_sym), (uniq // n_sym) % n_sym, uniq % n_sym
+        sval = jnp.asarray((valid[sx][:, :, None] & valid[sy][:, None, :]).astype(float))
+        src, dst = ids[sx][:, :, None], ids[sy][:, None, :]; flat = jnp.asarray((sa[:, None, None] * K * K + src * K + dst).reshape(-1))
+        segB = jnp.asarray(seg + np.arange(B) * S); init = jnp.asarray(np.stack([l.init for l in layouts]))
+        last = jnp.asarray(np.stack([l.vdst[-1] for l in layouts]).astype(float))
+        order = [jnp.asarray(np.argsort(seg[:, b], kind="stable")) for b in range(B)]
+        bounds = [np.r_[0, np.cumsum(np.bincount(seg[:, b], minlength=S))] for b in range(B)]
+
+        def infer(T):
+            G = T[:, sa[:, None, None], src, dst] * sval                                             # [B, S, M, M]
+            Gf = G.reshape(B * S, M, M); _, (f, p, c) = batch_forward(Gf, segB, init); _, bn = batch_backward(Gf, segB, last)
+            q = p / c[:, :, None] * bn
+            return dict(G=G, f=f, p=p, logc=jnp.log(c), q_next=q / q.sum(-1, keepdims=True))        # f, p, q [n, B, M]
+
+        def update(I, q):
+            r = jnp.where(q > 0, q / jnp.where(I["p"] > 0, I["p"], 1.), 0.); out = []
+            for b in range(B):
+                fo, ro, e = I["f"][order[b], b], r[order[b], b], bounds[b]
+                per = I["G"][b] * jnp.stack([fo[e[s]:e[s + 1]].T @ ro[e[s]:e[s + 1]] for s in range(S)])
+                out.append(jnp.zeros(4 * K * K).at[flat].add((per * sval).reshape(-1)).reshape(4, K, K))
+            C = jnp.stack(out) + self.kappa
+            return C / C.sum(-1, keepdims=True)
+
+        def prior(T):
+            return -self.kappa * jnp.sum(jnp.log(T), (1, 2, 3))
+
+        def step_nll(T):
+            I = infer(T); nll = -I["logc"].sum(0) / n
+            return update(I, I["q_next"]), dict(nll=nll, map_objective=nll + prior(T) / n)
+
+        def step_asym(T, R):
+            I = infer(T); J = infer(R); q, p = J["q_next"], I["p"]
+            kl = jnp.where(q > 0, q * (jnp.log(jnp.where(q > 0, q, 1.)) - jnp.log(jnp.where(p > 0, p, 1.))), 0.)
+            total, nll = kl.sum((0, 2)) / n, -I["logc"].sum(0) / n
+            return update(I, q), dict(nll=nll, total=total, latent=total - nll, teacher_nll=-J["logc"].sum(0) / n,
+                                      surrogate_map_objective=total + prior(T) / n)
+
+        self.step_nll, self.step_asym = step_nll, step_asym

@@ -279,8 +279,13 @@ def evaluate_frozen_cscg_snapshot(
     pseudocount: float,
     seed: int = 0,
     chmm_mod: Any | None = None,
+    sequence_decoder: Any | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Decode and score a frozen CSCG with training-matched batch inference."""
+    """Decode and score a frozen CSCG with training-matched batch inference.
+
+    ``sequence_decoder(T, sequences, lag)`` (jax_landscape_projection.WalkDecoder) replaces only the
+    forward-backward marginal argmax of each batch; batches, checks and scores are unchanged.
+    """
     module = chmm_mod if chmm_mod is not None else import_cscg_module(PROJECT_ROOT)
     n_clones = np.asarray(snapshot["n_clones"], dtype=np.int64)
     obs_uniques = np.asarray(snapshot["obs_uniques"])
@@ -300,6 +305,22 @@ def evaluate_frozen_cscg_snapshot(
     total_nll = 0.0
     scored_symbols = 0
     overlap_terms_excluded = 0
+
+    predecoded: Iterator[tuple[np.ndarray, np.ndarray]] | None = None
+    if sequence_decoder is not None:
+        sequences = [
+            (np.asarray(batch.observations, dtype=np.int64), np.asarray(batch.actions, dtype=np.int64))
+            for raw_obs, raw_actions in zip(
+                walk_data["filtered_obs_per_walk"], walk_data["filtered_actions_per_walk"]
+            )
+            if raw_obs is not None
+            for batch in iter_training_matched_batches(
+                map_values_with_reference(reference_uniques=obs_uniques, values=np.asarray(raw_obs)),
+                map_to_indices(action_uniques, np.asarray(raw_actions)),
+                batch_size=int(batch_size),
+            )
+        ]
+        predecoded = iter(sequence_decoder(np.asarray(snapshot["T"], dtype=np.float64), sequences, None))
 
     walks = zip(
         walk_data["filtered_obs_per_walk"],
@@ -329,6 +350,12 @@ def evaluate_frozen_cscg_snapshot(
                 act_idx,
                 batch_size=int(batch_size),
             ):
+                if predecoded is not None:
+                    batch_states, batch_nll = next(predecoded)
+                    state_parts.append(batch_states[int(batch.overlap) :])
+                    nll_parts.append(batch_nll[int(batch.overlap) :])
+                    overlap_terms_excluded += int(batch.overlap)
+                    continue
                 cscg_actions = align_post_step_actions_to_cscg(
                     np.asarray(batch.actions, dtype=np.int64)
                 )

@@ -53,12 +53,14 @@ TVS = ("canonical", "heldout", "soft")
 class Proj:
     """Projected transition distances of a CSCG parameterised by logits W [4, K, K]."""
 
-    def __init__(self):
+    def __init__(self, ctx=None):
+        """ctx: any environment and clone layout, keys clone_obs, T_cell [4, n, n], N_ai [4, n], cell_obs [n], test walks
+        tx, tp [B, L], ta [B, L - 1] (action between t and t + 1) and calibration walks cx, cp, ca. Default: level 23."""
         self.jax = jax = jl.jd.setup(); import jax.numpy as jnp
         self.jnp = jnp
-        X = np.load(G / "projection_ctx.npz")
-        P = dict(np.load(jl.MECH / "problems" / "nll_seed=0.npz"))
-        self.clone_obs = np.asarray(P["clone_obs"]); self.K = K = len(self.clone_obs)
+        X = np.load(G / "projection_ctx.npz") if ctx is None else ctx
+        co = np.load(jl.MECH / "problems" / "nll_seed=0.npz")["clone_obs"] if ctx is None else ctx["clone_obs"]
+        self.clone_obs = np.asarray(co); self.K = K = len(self.clone_obs)
         self.n = n = X["T_cell"].shape[1]
         self.T_cell, self.N_ai = X["T_cell"], X["N_ai"]
         self.truth = np.concatenate([self.T_cell, np.zeros((4, n, 1))], -1)                 # [A, n, n + 1]
@@ -214,6 +216,81 @@ class Proj:
                 d_proj += float((0.5 * np.abs(direct - truth).sum(-1) * wa).sum())
                 d_comp += float((0.5 * np.abs(comp - truth).sum(-1) * wa).sum())
         return dict(two_step_tv_projected=d_proj, two_step_tv_composed=d_comp)
+
+
+class WalkDecoder:
+    """JAX backend of the two evaluation-v5 decoders for any clone layout (em_core's batched recursions). float64 is the
+    reference; float32 (CPU, or Apple GPU, which has no float64) decodes in single precision, scores stay float64 sums.
+
+      lag = 1     carried filter x lag-one evidence        == cscg_distillation_matched_eval.fixed_lag_decode(lag=1)
+      lag = None  smoothed marginal of the whole sequence  == CHMM.forward x CHMM.backward, as evaluate_v5 uses them
+    Both start from the uniform clone prior, return argmax clones (smallest id on ties) and causal -log2 p(x_t | x_<t).
+    Sequences are passed as arguments, so one compilation serves every tensor of the same layout and sequence length.
+    Several tensors T [B_m, 4, K, K] are decoded together by a vmap over the models only: the walks, their block
+    indices and masks are shared. At most model_batch models x walk_batch walks are in flight; the full decoder then
+    holds one filter history of 8 B_m B_w L M bytes (the smoothed argmax is taken inside the backward scan), lag-one
+    none. Trajectories are never cut in time, and padded entries of a partial batch are discarded.
+    """
+
+    def __init__(self, n_clones, walk_batch=25, model_batch=1, dtype="float64", cache_dir=None):
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "em_prob")); import em_core as ec
+        import jax, jax.numpy as jnp
+        if cache_dir:                                            # compiled programs survive across evaluation processes
+            jax.config.update("jax_compilation_cache_dir", str(cache_dir)); jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.2)
+        jax.config.update("jax_enable_x64", dtype == "float64"); self.dtype = D = jnp.dtype(dtype)
+        n_clones = np.asarray(n_clones, int); self.B, self.Bm, self.K, self.n_sym = int(walk_batch), int(model_batch), int(n_clones.sum()), len(n_clones)
+        self.ids, self.valid = ids, valid = ec.padded_clones(np.repeat(np.arange(self.n_sym), n_clones)); m = self.n_sym
+        a, x, y = (v.ravel() for v in np.meshgrid(np.arange(4), np.arange(m), np.arange(m), indexing="ij"))
+        val = (valid[x][:, :, None] & valid[y][:, None, :]).astype(dtype); self.jax, self.jnp = jax, jnp
+        clones = jnp.asarray(n_clones); mask = jnp.asarray(valid)
+
+        def blocks(T):
+            return T[a[:, None, None], ids[x][:, :, None], ids[y][:, None, :]] * val
+        self.blocks = jax.jit(jax.vmap(blocks))
+
+        def pick(w, sym):                                        # argmax over the valid clones of the symbol
+            return jnp.where(mask[sym], w, -1.).argmax(-1)
+
+        def start(x0):
+            return mask[x0].astype(D) / clones[x0][:, None].astype(D)
+
+        def lag1(G, seg, xs):
+            row = G.sum(-1)
+            fN, (st, c) = ec.batch_forward(G, seg, start(xs[0]), lambda f, p, c, s: (pick(f * row[s], s // m % m), c))
+            return jnp.concatenate([st, pick(fN, xs[-1])[None]]), c
+
+        def full(G, seg, xs):
+            f0 = start(xs[0]); _, (nxt, c) = ec.batch_forward(G, seg, f0, lambda f, p, c, s: (p / c[:, None], c))
+            b0, st = ec.batch_backward(G, seg, start(xs[-1]), (nxt, xs[1:]), lambda b, i: pick(i[0] * b, i[1]))
+            return jnp.concatenate([pick(f0 * b0, xs[0])[None], st]), c
+        self.run = {k: jax.jit(jax.vmap(f, in_axes=(0, None, None))) for k, f in ((1, lag1), (None, full))}
+
+    def __call__(self, T, sequences, lag):
+        """One tensor: [(states, nll bits)] per sequence (x, incoming), incoming[t] = action into x_t."""
+        return self.models([T], sequences, lag)[0]
+
+    def models(self, Ts, sequences, lag):
+        """Several tensors of this clone layout on the same sequences -> one result list per tensor."""
+        out = []
+        for k in range(0, len(Ts), self.Bm):
+            out += self._batch(list(Ts[k:k + self.Bm]), sequences, lag)
+        return out
+
+    def _batch(self, Ts, sequences, lag):
+        jnp = self.jnp; G = self.blocks(jnp.asarray(np.stack(Ts + [Ts[-1]] * (self.Bm - len(Ts))), self.dtype)); m = self.n_sym
+        out = [[None] * len(sequences) for _ in Ts]; first = self.ids[:, 0]
+        for n in sorted({len(x) for x, _ in sequences}):
+            same = [i for i, (x, _) in enumerate(sequences) if len(x) == n]
+            for k in range(0, len(same), self.B):
+                part = same[k:k + self.B]; pad = part + [part[-1]] * (min(self.B, len(same)) - len(part))       # one shape per length
+                x = np.stack([sequences[i][0] for i in pad], 1); a = np.stack([sequences[i][1] for i in pad], 1)
+                st, c = (np.asarray(v) for v in self.run[lag](G, jnp.asarray((a[1:] * m + x[:-1]) * m + x[1:], jnp.int32), jnp.asarray(x, jnp.int32)))
+                c = c.astype(np.float64); st = st.astype(np.int64)
+                for b in range(len(Ts)):
+                    for j, i in enumerate(part):                 # a zero probability shows up as a non-finite score of this model only
+                        k0 = self.valid[x[0, j]].sum(); ok = np.isfinite(c[b, :, j]).all() and (c[b, :, j] > 0).all()
+                        out[b][i] = (first[x[:, j]] + st[b, :, j], -np.log2(np.r_[k0 / self.K, c[b, :, j]]) if ok else np.full(n, np.nan))
+        return out
 
 
 def true_model_W(eps, perm_seed=None):

@@ -6,7 +6,10 @@ Concurrency: at most --train-slots training processes and --eval-slots evaluatio
 memory of running jobs <= --memory-gb (MEMORY_GB per room from the EMPacked benchmark, with margin). Training jobs are
 started longest first (largest room first). No job is started while free disk < --min-free-gb (scheduling pauses).
 Restart-safe: finished trainings (done.json with the requested iterations) and evaluations (heldout_loo.json) are
-skipped; an interrupted training resumes from its latest.npz. Status -> <out>/sweep_status.json, logs ->
+skipped; with --train-batch B, up to B seeds of one condition and arm train in one process (room_train's batch), and with
+--eval-batch R, up to R finished runs of one room and clone layout are evaluated in one process (room_eval's model
+batches); every run keeps its own files, is evaluated as soon as it finishes, and fails on its own. An interrupted
+training resumes from its latest.npz. Status -> <out>/sweep_status.json, logs ->
 <problem>/logs/.
 
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/room_sweep.py --sizes 12 11 10 9 8 7 6 --seeds 0
@@ -26,7 +29,6 @@ OUT = ROOT / "results/diagnostics/em_rooms"
 JAX_PY = ROOT / ".venv-jax/bin/python"
 PROJECT_PY = ROOT.parents[2] / ".venv/bin/python"
 ARMS = ("nll", "hl040", "hl080", "hl160", "oracle")
-EVAL_MEMORY_GB = 3.0
 ENV = dict(PYTHONPATH=f"{ROOT}:{ROOT / 'src'}")
 
 
@@ -38,10 +40,21 @@ def label(d):
     return f"{d.parent.name}/{d.name}"
 
 
-def memory_gb(d):
+def layout_of(d):
     import numpy as np
-    K = len(np.load(d / "problem.npz")["clone_obs"])
-    return max(0.5, 2.0 * (K / 144) ** 2)                 # bench peak RSS x ~1.6 at 144 clones, at least 0.5 GB
+    return np.load(d / "problem.npz")["clone_obs"]
+
+
+def memory_gb(d, seeds=1):
+    """Training peak RSS (capacity/bench.jsonl, measured for 36-900 clones) with ~30 % margin."""
+    import numpy as np
+    c = np.bincount(layout_of(d)); K, M, n = c.sum(), c.max(), int(d.parent.name.split("_n")[1].split("_")[0]) if "_n" in d.parent.name else 72000
+    return 1.3 * (0.35 + seeds * 48 * (4 * K * K + n * M) / 1e9)
+
+
+def eval_memory_gb(d, models, walks):
+    import numpy as np
+    return 1.3 * (1.1 + 3 * 8 * models * walks * 10000 * np.bincount(layout_of(d)).max() / 1e9)
 
 
 def trained(d, arm, iterations):
@@ -70,8 +83,18 @@ def main():
     p.add_argument("--single-thread", action="store_true", help="one XLA / BLAS thread per training process")
     p.add_argument("--memory-gb", type=float, default=16.); p.add_argument("--min-free-gb", type=float, default=10.)
     p.add_argument("--poll", type=float, default=20.); p.add_argument("--status", default="sweep_status.json")
+    p.add_argument("--train-precision", choices=("float64", "float32"), default="float64"); p.add_argument("--train-batch", type=int, default=1); p.add_argument("--stop-at-convergence", action="store_true")
+    p.add_argument("--eval-batch", type=int, default=1); p.add_argument("--backend", default="numba")
+    p.add_argument("--model-batch", type=int, default=1); p.add_argument("--walk-batch", type=int, default=25)
+    p.add_argument("--eval-precision", choices=("float64", "float32"), default="float64"); p.add_argument("--eval-device", choices=("cpu", "gpu"), default="cpu")
     args = p.parse_args()
-    running, events, paused = {}, [], False
+    running, running_runs, events, paused = {}, {}, [], False
+
+    def eval_line(log, d, a):
+        for l in reversed(Path(log).read_text().splitlines()):
+            if l.startswith("{") and (r := json.loads(l)).get("problem") == label(d) and r["arm"] == a:
+                return l
+        return f"no result line; see {log}"
     status_file = OUT / args.status; OUT.mkdir(parents=True, exist_ok=True)
     train_env = dict(XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1", OMP_NUM_THREADS="1") \
         if args.single_thread else {}
@@ -100,22 +123,22 @@ def main():
         if r.returncode:
             raise RuntimeError(f"walk cache level {level} failed:\n{r.stderr[-2000:]}")
     log_event(f"{len(dirs)} problems and walk caches ready")
-    mem = {d: memory_gb(d) for d in dirs}
+    room = {d: (int(np.load(d / 'problem.npz')['level']), layout_of(d).tobytes()) for d in dirs}      # what an evaluation batch shares
 
     pending_train = [(d, a) for d in dirs for a in args.arms if not trained(d, a, args.iterations)]
     pending_eval = [(d, a) for d in dirs for a in args.arms if trained(d, a, args.iterations) and not evaluated(d, a)]
     while pending_train or pending_eval or running:
         for key, (proc, kind, m) in list(running.items()):
-            rc = proc.poll()
-            if rc is None:
-                continue
-            del running[key]; d, a = key[1:]
-            if rc:
-                log_event(f"{kind} FAILED {label(d)} {a} (exit {rc}); see logs")
-            elif kind == "train":
-                log_event(f"trained {label(d)} {a}"); pending_eval.append((d, a))
-            else:
-                log_event(f"evaluated {label(d)} {a}: " + (d / "logs" / f"eval_{a}.log").read_text().strip().splitlines()[-1])
+            rc = proc.poll(); left = running_runs[key]
+            for d, a in list(left):                              # runs of a batch finish one by one
+                if kind == "train" and trained(d, a, args.iterations):
+                    left.remove((d, a)); pending_eval.append((d, a)); log_event(f"trained {label(d)} {a}")
+                elif kind == "eval" and rc is not None and evaluated(d, a):
+                    left.remove((d, a)); log_event(f"evaluated {label(d)} {a}: " + eval_line(key[1], d, a))
+            if rc is not None:
+                for d, a in left:
+                    log_event(f"{kind} FAILED {label(d)} {a} (exit {rc}): " + (eval_line(key[1], d, a) if kind == "eval" else f"see {key[1]}"))
+                del running[key], running_runs[key]
         free_gb = shutil.disk_usage(OUT).free / 1e9
         used_mem = sum(m for _, _, m in running.values())
         n_train = sum(k == "train" for _, k, _ in running.values()); n_eval = sum(k == "eval" for _, k, _ in running.values())
@@ -127,19 +150,28 @@ def main():
             if paused:
                 log_event(f"resumed scheduling: free disk {free_gb:.1f} GB")
             paused = False
-            while pending_eval and n_eval < args.eval_slots and used_mem + EVAL_MEMORY_GB <= args.memory_gb:
-                d, a = pending_eval.pop(0)
-                running[("eval", d, a)] = (launch([str(PROJECT_PY), str(HERE / "room_eval.py"), "--problem", str(d), "--arm", a],
-                                                  d / "logs" / f"eval_{a}.log", ENV), "eval", EVAL_MEMORY_GB)
-                n_eval += 1; used_mem += EVAL_MEMORY_GB
-            while pending_train and n_train < args.train_slots and used_mem + mem[pending_train[0][0]] <= args.memory_gb:
-                d, a = pending_train.pop(0)
-                cmd = ["/usr/bin/time", "-l", str(JAX_PY), str(HERE / "room_train.py"), "--problem", str(d), "--arm", a,
-                       "--iterations", str(args.iterations)]
-                running[("train", d, a)] = (launch(cmd, d / "logs" / f"train_{a}.log", train_env), "train", mem[d])
-                n_train += 1; used_mem += mem[d]; log_event(f"started training {label(d)} {a}")
+            while pending_eval and n_eval < args.eval_slots:
+                d, a = pending_eval[0]; m = eval_memory_gb(d, args.model_batch, args.walk_batch)
+                if used_mem + m > args.memory_gb:
+                    break
+                group = [x for x in pending_eval if room[x[0]] == room[d]][:args.eval_batch]; pending_eval = [x for x in pending_eval if x not in group]
+                log = d / "logs" / f"eval_{a}.log"; key = ("eval", str(log), time.time())
+                cmd = [str(PROJECT_PY), str(HERE / "room_eval.py"), "--problem", *(str(x) for x, _ in group), "--arm", *(y for _, y in group),
+                       "--backend", args.backend, "--model-batch", str(args.model_batch), "--walk-batch", str(args.walk_batch),
+                       "--precision", args.eval_precision, "--device", args.eval_device]
+                running[key] = (launch(cmd, log, ENV), "eval", m); running_runs[key] = group; n_eval += 1; used_mem += m
+            while pending_train and n_train < args.train_slots:
+                d, a = pending_train[0]; group = [x for x in pending_train if x[1] == a and x[0].parent == d.parent][:args.train_batch]
+                m = memory_gb(d, len(group))
+                if used_mem + m > args.memory_gb:
+                    break
+                pending_train = [x for x in pending_train if x not in group]; log = d / "logs" / f"train_{a}.log"; key = ("train", str(log), time.time())
+                cmd = ["/usr/bin/time", "-l", str(JAX_PY), str(HERE / "room_train.py"), "--problem", *(str(x) for x, _ in group), "--arm", a,
+                       "--iterations", str(args.iterations), "--precision", args.train_precision, *(["--stop-at-convergence"] if args.stop_at_convergence else [])]
+                running[key] = (launch(cmd, log, train_env), "train", m); running_runs[key] = group; n_train += 1; used_mem += m
+                log_event(f"started training {', '.join(label(x) for x, _ in group)} {a}")
         status_file.write_text(json.dumps(dict(updated=time.strftime("%Y-%m-%d %H:%M:%S"), free_disk_gb=free_gb,
-                                               running=[dict(kind=k, problem=label(key[1]), arm=key[2]) for key, (_, k, _) in running.items()],
+                                               running=[dict(kind=key[0], problem=label(d), arm=a) for key, v in running_runs.items() for d, a in v],
                                                pending_train=[[label(d), a] for d, a in pending_train],
                                                pending_eval=[[label(d), a] for d, a in pending_eval], events=events[-200:]), indent=1))
         time.sleep(args.poll)

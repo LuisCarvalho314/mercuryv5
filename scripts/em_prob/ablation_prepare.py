@@ -19,6 +19,11 @@ Coverage: per-(action, cell) visit counts N_sa saved in problem.npz; summary and
 Output: em_rooms/{L23|N6|N7|R9x5}_n{n}/seed={s}/problem.{npz,json}; copies only, existing results are untouched.
 
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/ablation_prepare.py --seeds 0 1 2
+
+Clone allocations (--allocations GT2 GT5 U50 U100 --sizes ... --out DIR): DIR/{env}_{allocation}_n{n}/seed={s}/problem.npz is
+the existing ground-truth problem of that condition (same sequence, vocabulary, coverage) with GTk = k x the ground-truth
+clones of every symbol or Ub = b clones for every symbol, and T0 = softmax(initial_logits(seed, 4, K)) (float32). The
+ground-truth-shaped T_true, pi and W0 are left out (no oracle arm).
 """
 from __future__ import annotations
 
@@ -130,6 +135,23 @@ def write_prefix(tag, P, meta, n, seed):
     return d
 
 
+def write_allocation(tag, allocation, n, seed, out):
+    from mercury_runs.algorithms.cscg.deep_cscg import initial_logits
+    src = OUT / f"{tag}_n{n}/seed={seed}"; d = out / f"{tag}_{allocation}_n{n}/seed={seed}"
+    if (d / "problem.npz").exists():
+        return d
+    P = dict(np.load(src / "problem.npz")); gt = np.bincount(P["clone_obs"]); b = int(allocation.strip("GTU"))
+    per = np.full(len(gt), b) if allocation[0] == "U" else gt * b; assert (per >= gt).all(), (tag, allocation)
+    W = initial_logits(seed, 4, int(per.sum()), 0.002); T0 = np.exp(W - W.max(-1, keepdims=True)); T0 /= T0.sum(-1, keepdims=True)
+    for k in ("T_true", "pi", "W0"):
+        P.pop(k, None)
+    d.mkdir(parents=True, exist_ok=True); P.update(clone_obs=np.repeat(np.arange(len(gt)), per), T0=T0.astype(np.float32))
+    np.savez(d / ".problem.tmp.npz", **P); (d / ".problem.tmp.npz").replace(d / "problem.npz")
+    (d / "problem.json").write_text(json.dumps(dict(json.loads((src / "problem.json").read_text()), allocation=allocation, clones=int(per.sum()),
+                                                    clones_per_symbol=per.tolist(), ground_truth_problem=str((src / "problem.npz").relative_to(ROOT))), indent=1))
+    return d
+
+
 def import_l23_runs(d):
     """19,999-transition level-23 condition = the existing runs: copy the retained checkpoints (originals untouched)."""
     for arm in ARMS:
@@ -160,7 +182,16 @@ def import_n6_seed0(d):
 def main():
     import argparse
     p = argparse.ArgumentParser(); p.add_argument("--seeds", type=int, nargs="+", default=[0])
-    p.add_argument("--envs", nargs="+", default=["L23", "N6"], choices=["L23", "N6", *ROOM_LEVELS]); args = p.parse_args()
+    p.add_argument("--envs", nargs="+", default=["L23", "N6"], choices=["L23", "N6", *ROOM_LEVELS])
+    p.add_argument("--allocations", nargs="+"); p.add_argument("--sizes", type=int, nargs="+", default=list(SIZES)); p.add_argument("--out", type=Path)
+    args = p.parse_args()
+    if args.allocations:
+        for al in args.allocations:
+            for seed in args.seeds:
+                for n in args.sizes:
+                    for tag in args.envs:
+                        write_allocation(tag, al, n, seed, args.out.resolve())
+        return
     made = []
     for seed in args.seeds:
         for tag in (t for t in args.envs if t in ROOM_LEVELS):
