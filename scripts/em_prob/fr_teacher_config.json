@@ -1,0 +1,19 @@
+{
+ "delta": 0.42779597180896545,
+ "rho": 0.002801010493309935,
+ "kappa_rel": 0.8824963188019778,
+ "calibration": {
+  "reference": "L23_n10000/seed=0 arithmetic hl080 (runs/hl080_frlog, identical to runs/hl080)",
+  "window": [
+   50,
+   1000
+  ],
+  "definitions": {
+   "delta": "median l_k",
+   "rho": "median u_k",
+   "kappa_rel": "sum u_k / sum s_k"
+  },
+  "distance": "D_FR = sqrt(mean over A x S action-conditioned rows of d_FR^2), uniform weights",
+  "script": "scripts/em_prob/fr_calibrate.py"
+ }
+}
