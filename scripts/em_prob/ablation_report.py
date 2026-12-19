@@ -13,9 +13,15 @@ recovery count (held-out similarity >= 0.99 under the arm's own decoder).
 -> em_rooms/dataset_size/{per_seed.csv, summary.json, similarity_vs_size.png, convergence.png}
 
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/ablation_report.py
+Capacity study (--root results/diagnostics/capacity_fp32 --sizes 5000 10000 20000 40000 [--allocation GT2]): the same report on
+{env}_{allocation}_n{n}; output in <root>/report/<allocation>/. Recovery counts carry the 95 % Wilson interval.
+--progress: completion counts, time remaining and disk projection of the sweep over <root>/problems.txt, from the measured
+training time and size of finished runs; conditions without one use the benchmark rates AGG40 (aggregate iterations / s of
+six workers at 40,000 transitions) and MB.
 """
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 from pathlib import Path
@@ -38,7 +44,7 @@ def row(env, n, seed, arm):
     h = json.loads((e / "heldout_loo.json").read_text())["stats"]
     asg = [json.loads(l) for l in (r / "assignment.jsonl").read_text().splitlines() if l.strip()]
     a = [x for x in asg if x["iteration"] == f["step"]][0]
-    interior = str(int(np.argmax(np.bincount(np.load(d / "problem.npz")["clone_obs"]))))
+    interior = str(int(np.argmax(np.bincount(np.load(d / "problem.npz")["sym_of_pos"]))))        # the symbol with most cells
     hist = (r / "history.jsonl").read_text().splitlines(); last = json.loads(hist[-1]) if hist else {}
     plateau = next(x["step"] for x in rows if abs(x["S_TV_A"] - f["S_TV_A"]) <= 0.01)
     own = "full" if arm == "nll" else "lag1"; other = "lag1" if own == "full" else "full"; cd = e / f"cross_decoder={other}"
@@ -65,7 +71,50 @@ def stats(v):
                 values=v.tolist())
 
 
+AGG40 = dict(GT=dict(L23=220, N6=270, N7=125, R9x5=180), GT2=dict(L23=80, N6=90, N7=36, R9x5=55), U50=dict(L23=40, N6=40, N7=40, R9x5=40))
+MB = dict(GT=2.8, GT2=3.6, U50=34.)                                # run + evaluation files
+
+
+def progress(root, workers=6, iterations=20000):
+    import shutil
+    runs = {}
+    for d in map(Path, (root / "problems.txt").read_text().split()):
+        head, n = d.parent.name.split("_n"); env, _, al = head.partition("_"); al = al or "GT"
+        for a in ARMS[:4]:
+            f = d / "runs" / a / "done.json"; j = json.loads(f.read_text()) if f.exists() else None; e = (d / "eval" / a / "heldout_loo.json").exists()
+            size = sum(x.stat().st_size for p in (d / "runs" / a, d / "eval" / a) for x in p.rglob("*") if x.is_file()) / 1e6 if j and e else None
+            runs[al, env, int(n), a, d.name] = dict(done=j is not None, evaluated=e, mb=size, s=j["train_seconds"] if j and not j["resumed_from"] else None)
+    mean = lambda v: float(np.mean(v)) if v else None; left_h = left_gb = 0.
+    print(f"{'':6}{'trained':>12}{'evaluated':>12}{'left (h)':>10}{'left (GB)':>10}")
+    for al in dict.fromkeys(k[0] for k in runs):
+        R = {k: r for k, r in runs.items() if k[0] == al}; todo = [k for k, r in R.items() if not r["done"]]; sec = 0.
+        for _, env, n, a, _ in todo:
+            own = mean([r["s"] for k, r in R.items() if k[1:4] == (env, n, a) and r["s"]])
+            sec += own or iterations * workers / (AGG40[al][env] * 40000 / n * 0.9) * (0.67 if a == "nll" else 1.)
+        mb = mean([r["mb"] for r in R.values() if r["mb"]]) or MB[al]; gb = sum(not r["evaluated"] for r in R.values()) * mb / 1e3
+        left_h += sec / workers / 3600; left_gb += gb
+        print(f"{al:6}{sum(r['done'] for r in R.values()):>7}/{len(R)}{sum(r['evaluated'] for r in R.values()):>8}/{len(R)}{sec / workers / 3600:>10.1f}{gb:>10.1f}")
+    free = shutil.disk_usage(root).free / 1e9
+    print(f"total: {left_h:.0f} h of training left ({left_h / 24:.1f} days); {left_gb:.0f} GB still to write, {free:.0f} GB free, 10 GB reserve -> "
+          f"{'sufficient' if free - left_gb > 10 else 'NOT sufficient'}")
+
+
+def recovery(k, n, z=1.959964):
+    c, h = (k / n + z * z / (2 * n)) / (1 + z * z / n), z * np.sqrt(k / n * (1 - k / n) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return f"{k}/{n} [{max(c - h, 0):.2f}, {min(c + h, 1):.2f}]"
+
+
 def main():
+    p = argparse.ArgumentParser(); p.add_argument("--root", type=Path); p.add_argument("--allocation", default="GT")
+    p.add_argument("--sizes", type=int, nargs="+", default=list(SIZES)); p.add_argument("--progress", action="store_true")
+    args = p.parse_args(); global OUT, REP, ENVS, SIZES
+    if args.progress:
+        return progress(args.root.resolve())
+    SIZES = tuple(args.sizes)
+    if args.root:
+        OUT = args.root.resolve(); REP = OUT / "report" / args.allocation
+    if args.allocation != "GT":
+        ENVS = tuple((f"{e}_{args.allocation}", f"{name}, {args.allocation}") for e, name in ENVS)
     REP.mkdir(parents=True, exist_ok=True)
     seeds = sorted({int(p.name.split("=")[1]) for env, _ in ENVS for p in OUT.glob(f"{env}_n*/seed=*")})
     rows = [r for env, _ in ENVS for n in SIZES for s in seeds for a in ARMS if (r := row(env, n, s, a))]
@@ -94,7 +143,7 @@ def main():
                 if sel:
                     four[f"{env}/{n}/{a}"] = {d: {k: stats([r[f"{d}_{k}"] for r in sel]) for k in ("heldout_similarity", "S_TV_A", "interior_purity")}
                                              for d in ("full", "lag1")}
-                    four[f"{env}/{n}/{a}"]["recovered"] = f"{sum(r['heldout_similarity'] >= 0.99 for r in sel)}/{len(sel)}"
+                    four[f"{env}/{n}/{a}"]["recovered"] = recovery(sum(r["heldout_similarity"] >= 0.99 for r in sel), len(sel))
                 if a in ("nll", "oracle"):
                     continue
                 pairs = [(r, q) for r in sel for q in rows if (q["environment"], q["transitions"], q["arm"], q["seed"]) == (env, n, "nll", r["seed"])]
@@ -104,6 +153,8 @@ def main():
                                                     for d in ("full", "lag1")}
     (REP / "summary.json").write_text(json.dumps(dict(seeds_present=seeds, runs=len(rows), aggregate=agg, asymmetric_minus_nll=adv,
                                                       training_x_inference=four, asymmetric_minus_nll_common_decoder=common), indent=1))
+    if not rows:
+        print("no evaluated runs yet"); return
     plot(rows)
     for env, name in ENVS:
         print(f"\n{name}  (mean over seeds; n = seeds evaluated)")
@@ -116,7 +167,7 @@ def main():
                           f"{g['interior_purity']['mean']:8.4f} {g['I_norm']['mean']:7.4f} {g['heldout_nll_bits']['mean']:7.4f} "
                           f"{g['iterations_to_plateau']['mean']:8.0f}")
         print(f"\n{name}: held-out similarity, mean over seeds, under each decoder (own decoder starred); recovered = own >= 0.99")
-        print(f"{'transitions':>11} {'arm':>7} {'full':>7} {'lag1':>7} {'recovered':>9} {'per seed (own / other)':>s}")
+        print(f"{'transitions':>11} {'arm':>7} {'full':>7} {'lag1':>7} {'recovered (95% CI)':>20} {'per seed (own / other)':>s}")
         for n in SIZES:
             for a in ARMS:
                 g = four.get(f"{env}/{n}/{a}")
@@ -126,7 +177,7 @@ def main():
                 sel = sorted((r for r in rows if (r["environment"], r["transitions"], r["arm"]) == (env, n, a)), key=lambda r: r["seed"])
                 ps = "  ".join(f"s{r['seed']} {r[own + '_heldout_similarity']:.3f}/{r[oth + '_heldout_similarity']:.3f}" for r in sel)
                 fm, lm = g["full"]["heldout_similarity"]["mean"], g["lag1"]["heldout_similarity"]["mean"]
-                print(f"{n:>11} {a:>7} {fm:6.3f}{'*' if own == 'full' else ' '} {lm:6.3f}{'*' if own == 'lag1' else ' '} {g['recovered']:>9}  {ps}")
+                print(f"{n:>11} {a:>7} {fm:6.3f}{'*' if own == 'full' else ' '} {lm:6.3f}{'*' if own == 'lag1' else ' '} {g['recovered']:>20}  {ps}")
 
 
 def plot(rows):

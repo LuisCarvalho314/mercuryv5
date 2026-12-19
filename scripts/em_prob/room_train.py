@@ -223,19 +223,24 @@ def save(path, **arrays):
     (np.savez if path.name == "latest.npz" else np.savez_compressed)(tmp, **arrays); os.replace(tmp, path)
 
 
+CONVERGENCE = ("step_maxabs", "teacher_step_maxabs")
+
+
 class Run:
     """One seed's training state, history, checkpoints and convergence bookkeeping (<problem dir>/runs/<arm>/)."""
 
-    def __init__(self, problem, arm, iterations, latest_every, stop, stats):
+    def __init__(self, problem, arm, iterations, latest_every, stop, stats, history="all", inference="sequential"):
         pd = Path(problem).resolve(); self.P = P = dict(np.load(pd / "problem.npz")); self.cfg = cfg = run_config(arm)
         self.d = d = pd / "runs" / arm; d.mkdir(parents=True, exist_ok=True); self.iterations, self.latest_every, self.stop = iterations, latest_every, stop
-        self.E = ec.EMPacked(ec.layout(P["x"], P["a"], P["clone_obs"]), kappa=KAPPA, stats=stats); n = self.E.n
+        assert history == "all" or not cfg["fr_log"], "cumulative Fisher-Rao diagnostics need every iteration"; self.history = history
+        self.E = ec.EMPacked(ec.layout(P["x"], P["a"], P["clone_obs"]), kappa=KAPPA, stats=stats, inference=inference); n = self.E.n
         self.retain = retain = sorted(set(k for k in RETAIN if k <= iterations) | {iterations})
         config = dict(arm=arm, **cfg, kappa=KAPPA, iterations=iterations, transitions=n, observations=len(P["x"]),
                       problem=str((pd / "problem.npz").resolve()), implementation="em_core.EMPacked", stats=stats,
                       initial_student="T0 = softmax(initial_logits(seed, 4, K))", initial_teacher="T_0" if cfg["teacher"] in ("ema", "geo", "movement", "fr_step_arith") + FR_RULES + ADAPTIVE else cfg["teacher"],
                       ema_space="probability", ema_rule="R <- beta R + (1 - beta) T_new after every EM iteration",
-                      initial_state="uniform over C(x_0), fixed", float="float64" if jax.config.jax_enable_x64 else "float32", jax=jax.__version__, retained=retain,
+                      initial_state="uniform over C(x_0), fixed", float="float64" if jax.config.jax_enable_x64 else "float32", jax=jax.__version__, retained=retain, history=history,
+                      device=jax.devices()[0].platform, inference=inference,
                       convergence=dict(tol=TOL, patience=PATIENCE, quantity="max(|T_{k+1} - T_k|, |R_{k+1} - R_k|)", **(dict(stop=True) if stop else {})))
         (d / "config.json").write_text(json.dumps(config, indent=1)); self.A = Assignment(self.E, P)
         self.k, self.state = 0, dict(streak=0, converged_at=None, fr_cum_student=0., fr_cum_teacher=0., cum_log2_retention=0.)
@@ -271,8 +276,14 @@ class Run:
         save(self.d / f"iteration={k}.npz", T=np.asarray(T), R=np.asarray(R), iteration=k)
         self.asg.write(json.dumps(dict(iteration=k, **self.A(T))) + "\n"); self.asg.flush()
 
-    def record(self, s, g, Told, Rold, Tn, Rn):
-        """Bookkeeping of iteration k (scalars s of T_k, diagnostics g); Told() ... Rn() return the run's tensors."""
+    def diagnosed(self):
+        """Is the current iteration one whose diagnostics are computed and recorded? (history="checkpoints": the retained
+        checkpoints and the last iteration; the convergence iteration is added by record)"""
+        return self.history == "all" or self.k in self.retain or self.k == self.iterations - 1
+
+    def record(self, s, g, Told, Rold, Tn, Rn, full=None):
+        """Bookkeeping of iteration k (scalars s of T_k, diagnostics g); Told() ... Rn() return the run's tensors. s holds
+        only the two convergence quantities on undiagnosed iterations; full() computes the diagnostics of T_k."""
         k, d, state, cfg = self.k, self.d, self.state, self.cfg; rec = {key: float(v) for key, v in s.items()}
         rec.update(iteration=k, seconds=time.perf_counter() - self.started)
         if g is not None:
@@ -284,9 +295,10 @@ class Run:
             if cfg["teacher"] == "movement":                   # cumulative EMA retention prod beta_t (as log2), memory 1 / (1 - beta_t)
                 state["cum_log2_retention"] += float(np.log2(rec["fr_beta"]))
                 rec.update(cum_log2_retention=state["cum_log2_retention"], effective_memory=1. / max(1. - rec["fr_beta"], 1e-300))
-        if not np.isfinite(rec["nll"]):
+        if not np.isfinite(rec.get("nll", rec["step_maxabs"])):
             raise FloatingPointError(f"non-finite objective at iteration {k}: {d}")
-        self.hist.write(json.dumps(rec) + "\n")
+        if "nll" in rec:
+            self.hist.write(json.dumps(rec) + "\n")
         if state["converged_at"] is None:
             if max(rec["step_maxabs"], rec["teacher_step_maxabs"]) < TOL:
                 state["streak"] += 1
@@ -294,6 +306,8 @@ class Run:
                     state["converged_at"] = k - PATIENCE + 1
                     save(d / "converged.npz", T=np.asarray(Told()), R=np.asarray(Rold()), iteration=k,
                          first_converged_iteration=state["converged_at"])
+                    if "nll" not in rec:
+                        self.hist.write(json.dumps(dict({key: float(v) for key, v in full().items()}, iteration=self.k, seconds=rec["seconds"])) + "\n")
             else:
                 state["streak"] = 0
         self.k = k = k + 1
@@ -344,20 +358,25 @@ def train(runs):
             r = runs[0]; T, R, iterate = build(r.E, dict(r.P, T0=r.T), r.cfg); R = jnp.asarray(r.R) if r.start or r.k else R
         else:
             T, R = jnp.asarray(np.stack([r.T for r in runs])), jnp.asarray(np.stack([r.R for r in runs])); iterate = build_batch(runs)
-        comp = iterate.lower(T, R).compile(); c = time.perf_counter() - t0; diag = fr_diagnostics() if B == 1 and runs[0].cfg["fr_log"] else None
+        comp = iterate.lower(T, R).compile(); lean = None
+        if runs[0].history != "all":                             # undiagnosed iterations: the same program returning only the update
+            lean = jax.jit(lambda T, R: (lambda o: (o[0], o[1], {q: o[2][q] for q in CONVERGENCE}))(iterate(T, R))).lower(T, R).compile()  # unused diagnostics are removed
+        c = time.perf_counter() - t0; diag = fr_diagnostics() if B == 1 and runs[0].cfg["fr_log"] else None
         for r in runs:
             r.compile_s = getattr(r, "compile_s", 0.) + c; r.batch = max(B, getattr(r, "batch", 1))
             if r.k == r.start:
                 r.started = time.perf_counter()
         while not any(r.finished for r in runs):
-            Tn, Rn, s = comp(T, R)
+            Tn, Rn, s = (comp if lean is None or any(r.diagnosed() for r in runs) else lean)(T, R); full = lambda T=T, R=R: comp(T, R)[2]
             if B == 1:
-                runs[0].record(s, diag(T, R, Tn, Rn) if diag else None, *((lambda v=v: v) for v in (T, R, Tn, Rn)))
+                runs[0].record(s, diag(T, R, Tn, Rn) if diag else None, *((lambda v=v: v) for v in (T, R, Tn, Rn)), full)
             else:
                 s = {key: np.asarray(v) for key, v in s.items()}
                 for b, r in enumerate(runs):
                     try:
-                        r.record({key: v[b] for key, v in s.items()}, None, *((lambda v=v, b=b: np.asarray(v[b])) for v in (T, R, Tn, Rn)))
+                        keys = s if r.diagnosed() else CONVERGENCE
+                        r.record({key: s[key][b] for key in keys}, None, *((lambda v=v, b=b: np.asarray(v[b])) for v in (T, R, Tn, Rn)),
+                                 lambda b=b: {key: np.asarray(v)[b] for key, v in full().items()})
                     except FloatingPointError as e:              # this run leaves the batch without done.json; the others go on
                         print(f"FAILED: {e}", flush=True); r.hist.close(); r.asg.close(); r.finished = r.failed = True; failed.append(r)
             T, R = Tn, Rn
@@ -373,10 +392,15 @@ def main():
     p.add_argument("--arm", required=True)
     p.add_argument("--iterations", type=int, default=20000); p.add_argument("--stats", default="gemm")
     p.add_argument("--latest-every", type=int, default=500)
+    p.add_argument("--history", choices=("all", "checkpoints"), default="all", help="iterations whose diagnostics are computed and recorded")
+    p.add_argument("--inference", choices=("sequential", "associative", "tree"), default="sequential", help="em_core.EMPacked inference (single problem)")
     p.add_argument("--stop-at-convergence", action="store_true", help="freeze a run once the convergence criterion is met")
     p.add_argument("--precision", choices=("float64", "float32"), default="float64")
     args = p.parse_args(); jax.config.update("jax_enable_x64", args.precision == "float64")
-    failed = train([Run(q, args.arm, args.iterations, args.latest_every, args.stop_at_convergence, args.stats) for q in args.problem])
+    def finished(q):                                             # never restart a finished run
+        f = Path(q) / "runs" / args.arm / "done.json"
+        return f.exists() and json.loads(f.read_text())["iterations"] >= args.iterations
+    failed = train([Run(q, args.arm, args.iterations, args.latest_every, args.stop_at_convergence, args.stats, args.history, args.inference) for q in args.problem if not finished(q)])
     sys.exit(int(bool(failed)))
 
 

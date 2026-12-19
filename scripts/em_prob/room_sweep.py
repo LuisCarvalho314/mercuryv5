@@ -83,7 +83,7 @@ def main():
     p.add_argument("--single-thread", action="store_true", help="one XLA / BLAS thread per training process")
     p.add_argument("--memory-gb", type=float, default=16.); p.add_argument("--min-free-gb", type=float, default=10.)
     p.add_argument("--poll", type=float, default=20.); p.add_argument("--status", default="sweep_status.json")
-    p.add_argument("--train-precision", choices=("float64", "float32"), default="float64"); p.add_argument("--train-batch", type=int, default=1); p.add_argument("--stop-at-convergence", action="store_true")
+    p.add_argument("--history", choices=("all", "checkpoints"), default="all"); p.add_argument("--train-precision", choices=("float64", "float32"), default="float64"); p.add_argument("--train-batch", type=int, default=1); p.add_argument("--stop-at-convergence", action="store_true")
     p.add_argument("--eval-batch", type=int, default=1); p.add_argument("--backend", default="numba")
     p.add_argument("--model-batch", type=int, default=1); p.add_argument("--walk-batch", type=int, default=25)
     p.add_argument("--eval-precision", choices=("float64", "float32"), default="float64"); p.add_argument("--eval-device", choices=("cpu", "gpu"), default="cpu")
@@ -167,7 +167,7 @@ def main():
                     break
                 pending_train = [x for x in pending_train if x not in group]; log = d / "logs" / f"train_{a}.log"; key = ("train", str(log), time.time())
                 cmd = ["/usr/bin/time", "-l", str(JAX_PY), str(HERE / "room_train.py"), "--problem", *(str(x) for x, _ in group), "--arm", a,
-                       "--iterations", str(args.iterations), "--precision", args.train_precision, *(["--stop-at-convergence"] if args.stop_at_convergence else [])]
+                       "--iterations", str(args.iterations), "--precision", args.train_precision, "--history", args.history, *(["--stop-at-convergence"] if args.stop_at_convergence else [])]
                 running[key] = (launch(cmd, log, train_env), "train", m); running_runs[key] = group; n_train += 1; used_mem += m
                 log_event(f"started training {', '.join(label(x) for x, _ in group)} {a}")
         status_file.write_text(json.dumps(dict(updated=time.strftime("%Y-%m-%d %H:%M:%S"), free_disk_gb=free_gb,
