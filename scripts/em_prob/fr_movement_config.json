@@ -1,0 +1,19 @@
+{
+ "h_ref": 80.0,
+ "s_ref": 0.003225861083885757,
+ "h_min": 40.0,
+ "h_max": 160.0,
+ "calibration": {
+  "definition": "median nonzero per-iteration student D_FR over iterations 0-999 of arithmetic hl080, seeds 0-2 pooled (3000 steps, none zero)",
+  "sources": {
+   "seed 0": "L23_n10000/seed=0/runs/hl080_frlog fr_student_step (identical trajectory to hl080)",
+   "seeds 1, 2": "L23_n10000/seed={1,2}/runs/hl080 step_fr / sqrt(160) (checked against the exact D_FR on seed 0: max relative error 9e-11 over iterations 0-999)"
+  },
+  "per_seed_median": {
+   "0": 0.003503372184013226,
+   "1": 0.0034155362843622805,
+   "2": 0.0028126258067719973
+  },
+  "distance": "D_FR = sqrt(mean over A x S action-conditioned rows of d_FR^2), uniform weights (fisher_rao.distance)"
+ }
+}

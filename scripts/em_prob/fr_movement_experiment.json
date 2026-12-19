@@ -1,0 +1,10 @@
+{
+ "description": "Student-movement-adaptive EMA: level 23, 10,000 transitions, seeds 0-2, 20,000 iterations",
+ "rule": "s_t = D_FR(T_{t-1}, T_t); distance h_t = h_ref s_ref / s_t; stability h_t = h_ref s_t / s_ref; clip to [40, 160]; beta_t = 2^(-1/h_t)",
+ "calibration": "fr_movement_config.json: h_ref 80, s_ref 0.0032259 (pooled median nonzero student D_FR, iterations 0-999, arithmetic hl080 seeds 0-2), h_min 40, h_max 160",
+ "arms": {"movement_distance_arithmetic": ["distance", "arithmetic"], "movement_distance_geodesic": ["distance", "geodesic"],
+          "movement_stability_arithmetic": ["stability", "arithmetic"], "movement_stability_geodesic": ["stability", "geodesic"]},
+ "reused_controls": ["nll", "hl040", "hl080", "hl160", "geo_hl080", "fr_step", "adaptive_{arithmetic,geodesic}_hl{020,040}", "oracle"],
+ "dense_checkpoints": "every 250 iterations to 5,000, canonical S_TV_A under the common full decoder (fr_dense_eval.py)",
+ "launch": "room_sweep.py --problems L23_n10000/seed={0,1,2} --arms <4 arms> --train-slots 4 --eval-slots 2 --single-thread --status sweep_status_fr_movement.json"
+}
