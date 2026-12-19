@@ -21,6 +21,8 @@ Fisher-Rao teacher modes (fisher_rao.py; optional, selected by arm name; existin
   The teacher update is at the same point as the arithmetic EMA's (after the M-step); delta, rho and kappa_rel are
   frozen in fr_teacher_config.json (calibrated on the arithmetic hl080 reference, fr_calibrate.py).
   <arm>_frlog  the existing arm unchanged, plus the Fisher-Rao diagnostics (the calibration reference run).
+  Sensitivity variants: fr_lag_qtr / fr_lag_half (delta x 1/4, 1/2), fr_step_qtr / fr_step_half (rho x 1/4, 1/2),
+  fr_relative_k<N> (kappa_rel = N); geo_hl<h> takes any half-life.
   Diagnostics (every iteration, for these runs only; computed by a separate jitted function after the update, so the
   training computation itself is untouched): D_FR student step s_k, teacher step u_k, separation before (d_k) and after
   (l_k) the teacher update, interpolation fraction, the rule's budget and whether it binds, cumulative path lengths.
@@ -32,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -59,10 +62,20 @@ def run_config(arm):
     if arm.startswith("geo_hl"):
         h = float(arm[len("geo_hl"):]); b = 2 ** (-1 / h)
         return dict(method="asym", teacher="geo", beta=b, half_life=h, fr_log=True)
-    if arm in FR_RULES:
-        c = json.loads(FR_CONFIG.read_text()); key = dict(fr_lag="delta", fr_step="rho", fr_relative="kappa_rel")[arm]
-        return dict(method="asym", teacher=arm, beta=None, half_life=None, fr_log=True, **{key: float(c[key])},
-                    fr_config=dict(file=FR_CONFIG.name, **{k: v for k, v in c.items() if k in ("calibration", key)}))
+    m = re.fullmatch(r"(fr_lag|fr_step|fr_relative)(?:_(qtr|half|k(\d+)))?", arm)
+    if m:
+        rule, var, k = m.groups(); c = json.loads(FR_CONFIG.read_text())
+        key = dict(fr_lag="delta", fr_step="rho", fr_relative="kappa_rel")[rule]
+        if var in ("qtr", "half"):                      # sensitivity: calibrated value x 1/4 or 1/2
+            assert rule in ("fr_lag", "fr_step"), arm
+            value, setting = float(c[key]) * dict(qtr=0.25, half=0.5)[var], f"{dict(qtr='1/4', half='1/2')[var]} x calibrated {key}"
+        elif k is not None:                             # sensitivity: absolute relative-movement coefficient
+            assert rule == "fr_relative", arm
+            value, setting = float(k), f"kappa_rel = {k}"
+        else:
+            value, setting = float(c[key]), f"calibrated {key}"
+        return dict(method="asym", teacher=rule, beta=None, half_life=None, fr_log=True, **{key: value}, fr_setting=setting,
+                    fr_config=dict(file=FR_CONFIG.name, calibrated=float(c[key]), calibration=c.get("calibration")))
     return dict(arm_config(arm), fr_log=False)
 
 
