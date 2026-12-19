@@ -1,6 +1,6 @@
 """Dataset-size study report: per-seed table, aggregates, asymmetric-vs-NLL differences, plots.
 
-Reads em_rooms/{L23,N6}_n{n}/seed={s}/{eval,runs}/<arm>/ (room_eval.py / room_train.py outputs); no new metrics: the
+Reads em_rooms/{L23,N6,N7,R9x5}_n{n}/seed={s}/{eval,runs}/<arm>/ (room_eval.py / room_train.py outputs); no new metrics: the
 canonical rows (S_TV^A, non-self, macro similarity, held-out NLL bits, purity, interior purity, clone utilisation),
 leave-one-walk-in held-out similarity, and the training-stream assignment statistics (I_norm, effective interior
 clones) at the final checkpoint. Convergence is summarised from the retained checkpoints as the first iteration whose
@@ -135,7 +135,7 @@ def plot(rows):
     ink, ink2, grid = "#1f1f1f", "#6b6b6b", "#e6e6e6"
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": ink2, "axes.labelcolor": ink, "xtick.color": ink2, "ytick.color": ink2,
                          "axes.spines.top": False, "axes.spines.right": False})
-    fig, ax = plt.subplots(2, 2, figsize=(10, 7), sharex=True)
+    fig, ax = plt.subplots(2, len(ENVS), figsize=(5 * len(ENVS), 7), sharex=True, squeeze=False)
     for i, (env, name) in enumerate(ENVS):
         for j, (m, lab) in enumerate((("S_TV_A", "canonical structural similarity S_TV^A"), ("heldout_similarity", "held-out similarity (leave-one-walk-in)"))):
             A = ax[j, i]; A.grid(axis="y", color=grid, lw=0.8); A.set_axisbelow(True)
@@ -157,7 +157,7 @@ def plot(rows):
     fig.text(0.5, 0.005, "lines: mean over seeds; dots: individual seeds", ha="center", color=ink2, fontsize=8)
     fig.tight_layout(rect=(0, 0.02, 1, 0.96)); fig.savefig(REP / "similarity_vs_size.png", dpi=150); plt.close(fig)
 
-    fig, ax = plt.subplots(2, len(SIZES), figsize=(14, 6.5), sharey=True)
+    fig, ax = plt.subplots(len(ENVS), len(SIZES), figsize=(14, 3.25 * len(ENVS)), sharey=True, squeeze=False)
     for i, (env, name) in enumerate(ENVS):
         for j, n in enumerate(SIZES):
             A = ax[i, j]; A.grid(axis="y", color=grid, lw=0.8); A.set_axisbelow(True)
@@ -168,7 +168,7 @@ def plot(rows):
             A.set_xscale("log"); A.set_title(f"{name}, {n // 1000}k", color=ink, fontsize=9, loc="left")
             if j == 0:
                 A.set_ylabel("S_TV^A")
-            if i == 1:
+            if i == len(ENVS) - 1:
                 A.set_xlabel("EM iteration")
     h, l = [], []
     for A in ax.flat:

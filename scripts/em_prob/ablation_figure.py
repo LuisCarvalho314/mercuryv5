@@ -98,8 +98,8 @@ def heatmaps(seed):
     cmap = LinearSegmentedColormap.from_list("blue", RAMP); cmap.set_bad("#f2f2f2")
     steps = (50, 100, 250, 500, 1000, 2000, 5000, 10000, 20000)
     ylab = [f"{a}  {n // 1000}k" for a in ARMS for n in SIZES]
-    fig = plt.figure(figsize=(21, 10.5))
-    gs = fig.add_gridspec(2, len(ROWS) + 2, width_ratios=[1] * len(ROWS) + [0.6, 0.6], hspace=0.28, wspace=0.18)
+    fig = plt.figure(figsize=(21, 5.25 * len(ENVS)))
+    gs = fig.add_gridspec(len(ENVS), len(ROWS) + 2, width_ratios=[1] * len(ROWS) + [0.6, 0.6], hspace=0.28, wspace=0.18)
     for i, (env, name) in enumerate(ENVS):
         data = {}
         for a in ARMS:
@@ -206,8 +206,8 @@ def across_seeds(seeds):
 
     cmap = LinearSegmentedColormap.from_list("blue", RAMP); cmap.set_bad("#f2f2f2")
     ylab = [f"{a}  {n // 1000}k" for a in ARMS for n in SIZES]
-    fig = plt.figure(figsize=(21, 10.5))
-    gs = fig.add_gridspec(2, len(ROWS) + 2, width_ratios=[1] * len(ROWS) + [0.6, 0.6], hspace=0.28, wspace=0.18)
+    fig = plt.figure(figsize=(21, 5.25 * len(ENVS)))
+    gs = fig.add_gridspec(len(ENVS), len(ROWS) + 2, width_ratios=[1] * len(ROWS) + [0.6, 0.6], hspace=0.28, wspace=0.18)
     for i, (env, name) in enumerate(ENVS):
         for j, (m, lab) in enumerate(ROWS):
             M = np.array([mean_curve(env, n, a, m)[0] for a in ARMS for n in SIZES])
