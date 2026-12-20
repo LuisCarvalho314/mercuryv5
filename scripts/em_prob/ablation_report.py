@@ -100,6 +100,10 @@ def progress(root, workers=6, iterations=20000):
           f"{'sufficient' if free - left_gb > 10 else 'NOT sufficient'}")
 
 
+def fmt(x):
+    return "-" if x is None else f"{x:.3f}"                      # "-": that decoder is not evaluated yet
+
+
 def recovery(k, n, z=1.959964):
     c, h = (k / n + z * z / (2 * n)) / (1 + z * z / n), z * np.sqrt(k / n * (1 - k / n) / n + z * z / (4 * n * n)) / (1 + z * z / n)
     return f"{k}/{n} [{max(c - h, 0):.2f}, {min(c + h, 1):.2f}]"
@@ -179,7 +183,7 @@ def main():
                     continue
                 own = "full" if a == "nll" else "lag1"; oth = "lag1" if own == "full" else "full"
                 sel = sorted((r for r in rows if (r["environment"], r["transitions"], r["arm"]) == (env, n, a)), key=lambda r: r["seed"])
-                ps = "  ".join(f"s{r['seed']} {r[own + '_heldout_similarity']:.3f}/{r[oth + '_heldout_similarity']:.3f}" for r in sel)
+                ps = "  ".join(f"s{r['seed']} {fmt(r[own + '_heldout_similarity'])}/{fmt(r[oth + '_heldout_similarity'])}" for r in sel)
                 fm, lm = g["full"]["heldout_similarity"]["mean"], g["lag1"]["heldout_similarity"]["mean"]
                 print(f"{n:>11} {a:>7} {fm:6.3f}{'*' if own == 'full' else ' '} {lm:6.3f}{'*' if own == 'lag1' else ' '} {g['recovered']:>20}  {ps}")
 
