@@ -15,9 +15,13 @@ recovery count (held-out similarity >= 0.99, or 0.95 for the capacity study, und
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/ablation_report.py
 Capacity study (--root results/diagnostics/capacity_fp32 --sizes 5000 10000 20000 40000 [--allocation GT2]): the same report on
 {env}_{allocation}_n{n}; output in <root>/report/<allocation>/. Recovery counts carry the 95 % Wilson interval.
---progress: completion counts, time remaining and disk projection of the sweep over <root>/problems.txt, from the measured
-training time and size of finished runs; conditions without one use the benchmark rates AGG40 (aggregate iterations / s of
-six workers at 40,000 transitions) and MB.
+With --root it also writes, unpooled over environments, sizes, half-lives and checkpoints: checkpoints_per_run.csv (every seed) and
+checkpoints_by_condition.csv (mean and 95 % t interval over seeds, n >= 3). Duplication (room_eval.consolidation): S_hard is the
+transition similarity under the hard clone -> cell map, S_corrected the same with never-decoded duplicates given their cell.
+--progress: completion counts, time remaining and disk projection per stage of <root>/schedule.txt (room_sweep --schedule). A run's
+time is the median measured time of its own condition (environment, size, allocation, arm); an EMA half-life without a finished run
+takes the median of the other half-lives of that condition (same computation, different decay). Unfinished runs count from their
+last save, and the scheduling + start-up overhead per run is measured from sweep.log.
 """
 from __future__ import annotations
 
@@ -30,10 +34,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]; OUT = ROOT / "results/diagnostics/em_rooms"; REP = OUT / "dataset_size"
 ENVS = (("L23", "8x5 (level 23)"), ("N6", "6x6"), ("N7", "7x7"), ("R9x5", "9x5"))
-SIZES = (5000, 10000, 20000, 36000); ARMS = ("nll", "hl040", "hl080", "hl160", "oracle")
-COLOURS = dict(zip(ARMS, ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac")))       # validated default slots 1-5
+SIZES = (5000, 10000, 20000, 36000); ARMS = ("nll", "hl005", "hl010", "hl020", "hl040", "hl080", "hl160", "oracle")
+COLOURS = dict(zip(ARMS, ("#f47230", "#84b9f3", "#519ced", "#2370cd", "#1757ac", "#0e3d7e", "#082a5a", "#8a8a8a")))   # half-life: light -> dark
 METRICS = ("S_TV_A", "heldout_similarity", "nonself_similarity", "macro_similarity", "heldout_nll_bits", "purity",
-           "interior_purity", "clone_utilisation", "I_norm", "eff_interior_clones", "train_nll", "iterations_to_plateau")
+           "interior_purity", "clone_utilisation", "I_norm", "eff_interior_clones", "train_nll", "iterations_to_plateau", "state_coverage") + (EXTRA := ("S_hard", "S_corrected", "clones_decoded", "cells_covered", "clones_per_cell", "spare_inflow"))
 
 
 def row(env, n, seed, arm):
@@ -53,6 +57,10 @@ def row(env, n, seed, arm):
         cf = json.loads((cd / "canonical.json").read_text())["rows"][-1]
         cross = dict(S_TV_A=cf["S_TV_A"], heldout_similarity=json.loads((cd / "heldout_loo.json").read_text())["stats"]["heldout_similarity"]["mean"],
                      purity=cf["purity"], interior_purity=cf["interior_purity"], heldout_nll_bits=cf["heldout_nll_bits"])
+    extra = {x["step"]: x for x in json.loads((e / "consolidation.json").read_text())["rows"]} if (e / "consolidation.json").exists() else {}
+    inorm = {x["iteration"]: x["I_norm"] for x in asg}; CHECKPOINTS.extend(
+        dict(environment=env, transitions=n, arm=arm, iteration=x["step"], seed=seed, **{m: x[m] for m in CANONICAL}, I_norm=inorm.get(x["step"]),
+             **{m: extra.get(x["step"], {}).get(m) for m in EXTRA}, heldout_similarity=h["heldout_similarity"]["mean"] if x is f else None) for x in rows)
     by = {own: dict(S_TV_A=f["S_TV_A"], heldout_similarity=h["heldout_similarity"]["mean"], purity=f["purity"],
                     interior_purity=f["interior_purity"], heldout_nll_bits=f["heldout_nll_bits"]), other: cross}
     return dict(environment=env, transitions=n, seed=seed, arm=arm, final_iteration=f["step"], S_TV_A=f["S_TV_A"],
@@ -60,6 +68,7 @@ def row(env, n, seed, arm):
                 nonself_similarity=f["nonself_similarity"], macro_similarity=f["macro_similarity"],
                 heldout_nll_bits=f["heldout_nll_bits"], purity=f["purity"], interior_purity=f["interior_purity"],
                 clone_utilisation=f["clone_utilisation"], I_norm=a["I_norm"], eff_interior_clones=a["eff_clones_per_symbol"][interior],
+                state_coverage=f["state_coverage"], **{m: extra.get(f["step"], {}).get(m) for m in EXTRA},
                 train_nll=last.get("nll"), iterations_to_plateau=plateau, own_decoder=own,
                 **{f"{d}_{k}": by[d].get(k) for d in ("full", "lag1") for k in ("S_TV_A", "heldout_similarity", "purity", "interior_purity", "heldout_nll_bits")},
                 trajectory=[(x["step"], x["S_TV_A"], x["interior_purity"]) for x in rows])
@@ -72,32 +81,70 @@ def stats(v):
 
 
 RECOVERED = 0.99
-AGG40 = dict(GT=dict(L23=220, N6=270, N7=125, R9x5=180), GT2=dict(L23=80, N6=90, N7=36, R9x5=55), U50=dict(L23=40, N6=40, N7=40, R9x5=40))
-MB = dict(GT=2.8, GT2=3.6, U50=34.)                                # run + evaluation files
+CANONICAL = ("S_TV_A", "interior_purity", "purity", "state_coverage", "clone_utilisation", "heldout_nll_bits"); CHECKPOINTS = []
+
+
+def checkpoint_tables():
+    """The unpooled tables: one row per run and checkpoint, and one per condition and checkpoint."""
+    from scipy.stats import t
+    metrics = (*CANONICAL, "I_norm", *EXTRA, "heldout_similarity"); groups = {}
+    for r in CHECKPOINTS:
+        groups.setdefault(tuple(r[k] for k in ("environment", "transitions", "arm", "iteration")), []).append(r)
+    agg = []
+    for key, rs in groups.items():
+        o = dict(zip(("environment", "transitions", "arm", "iteration"), key), seeds=len(rs))
+        for m in metrics:
+            v = np.array([r[m] for r in rs if r[m] is not None], float); half = t.ppf(.975, len(v) - 1) * v.std(ddof=1) / len(v) ** .5 if len(v) > 2 else None
+            o.update({m: round(float(v.mean()), 5) if len(v) else None, f"{m}_lo": half and round(float(v.mean() - half), 5), f"{m}_hi": half and round(float(v.mean() + half), 5)})
+        agg.append(o)
+    for name, table in (("checkpoints_per_run.csv", CHECKPOINTS), ("checkpoints_by_condition.csv", agg)):
+        with (REP / name).open("w", newline="") as fh:
+            w = csv.DictWriter(fh, list(table[0])); w.writeheader(); w.writerows(table)
 
 
 def progress(root, workers=6, iterations=20000):
+    import ast
     import shutil
-    runs = {}
-    for d in map(Path, (root / "problems.txt").read_text().split()):
-        head, n = d.parent.name.split("_n"); env, _, al = head.partition("_"); al = al or "GT"
-        for a in ARMS[:4]:
-            f = d / "runs" / a / "done.json"; j = json.loads(f.read_text()) if f.exists() else None; e = (d / "eval" / a / "heldout_loo.json").exists()
-            size = sum(x.stat().st_size for p in (d / "runs" / a, d / "eval" / a) for x in p.rglob("*") if x.is_file()) / 1e6 if j and e else None
-            runs[al, env, int(n), a, d.name] = dict(done=j is not None, evaluated=e, mb=size, s=j["train_seconds"] if j and not j["resumed_from"] else None)
-    mean = lambda v: float(np.mean(v)) if v else None; left_h = left_gb = 0.
-    print(f"{'':6}{'trained':>12}{'evaluated':>12}{'left (h)':>10}{'left (GB)':>10}")
-    for al in dict.fromkeys(k[0] for k in runs):
-        R = {k: r for k, r in runs.items() if k[0] == al}; todo = [k for k, r in R.items() if not r["done"]]; sec = 0.
-        for _, env, n, a, _ in todo:
-            own = mean([r["s"] for k, r in R.items() if k[1:4] == (env, n, a) and r["s"]])
-            sec += own or iterations * workers / (AGG40[al][env] * 40000 / n * 0.9) * (0.67 if a == "nll" else 1.)
-        mb = mean([r["mb"] for r in R.values() if r["mb"]]) or MB[al]; gb = sum(not r["evaluated"] for r in R.values()) * mb / 1e3
-        left_h += sec / workers / 3600; left_gb += gb
-        print(f"{al:6}{sum(r['done'] for r in R.values()):>7}/{len(R)}{sum(r['evaluated'] for r in R.values()):>8}/{len(R)}{sec / workers / 3600:>10.1f}{gb:>10.1f}")
+    from datetime import datetime, timedelta
+    started, overhead, T, size, state, stages = {}, [], {}, {}, {}, {}
+    for l in map(str.split, (root / "schedule.txt").read_text().splitlines()):
+        d = Path(l[0]); d = d if d.is_absolute() else ROOT / d; head, n = d.parent.name.split("_n"); env, _, al = head.partition("_"); al = al or "GT"
+        for a in l[1:]:
+            r, e = d / "runs" / a, d / "eval" / a; key = (al, env, int(n), a, int(d.name.split("=")[1]))
+            if key in state:
+                continue
+            j = json.loads((r / "done.json").read_text()) if (r / "done.json").exists() else None; k = iterations if j else 0
+            if j and not j["resumed_from"]:
+                T.setdefault(key[:4], []).append(j["train_seconds"])
+            if not j and (r / "latest.npz").exists():
+                k = int(np.load(r / "latest.npz")["iteration"])
+            state[key] = (j is not None, (e / "heldout_loo.json").exists(), k)
+            if all(state[key][:2]):
+                size.setdefault(al, []).append(sum(x.stat().st_size for p in (r, e) for x in p.rglob("*") if x.is_file()) / 1e9)
+            stages.setdefault((al, "nll, hl 40-160" if a in ("nll", "hl040", "hl080", "hl160") else "hl 5-20") if al == "GT" or key[4] < 3 else (al, f"seed {key[4]}, all arms"), []).append(key)
+    for l in (root / "sweep.log").read_text().splitlines():      # measured wall time of a slot minus the training time itself
+        if l.startswith("{") and ("'started training" in l or "'trained" in l):
+            x = ast.literal_eval(l); *_, run, a = x["event"].split(); t = datetime.fromisoformat(x["time"])
+            if x["event"].startswith("started"):
+                started[run, a] = t
+            elif (run, a) in started and (f := root / run / "runs" / a / "done.json").exists() and not (j := json.loads(f.read_text()))["resumed_from"]:
+                overhead.append((t - started[run, a]).total_seconds() - j["train_seconds"])
+    over = float(np.median(overhead)) if overhead else 0.
+
+    def seconds(al, env, n, a):
+        own = T.get((al, env, n, a)); other = [v for (b, f, m, c), vs in T.items() if (b, f, m) == (al, env, n) and c.startswith("hl") for v in vs]
+        assert own or a != "nll" and other, f"no measured time for {al} {env} {n} {a}"
+        return float(np.median(own or other))
+    finish = datetime.now(); total_h = total_gb = 0.
+    print(f"{'stage':28}{'trained':>12}{'evaluated':>12}{'left (h)':>10}{'left (GB)':>10}  expected end (no sleep)")
+    for (al, name), keys in stages.items():
+        sec = sum((1 - state[k][2] / iterations) * seconds(*k[:4]) + over for k in keys if not state[k][0]); h = sec / workers / 3600
+        gb = sum(not state[k][1] for k in keys) * float(np.mean(size[al])); total_h += h; total_gb += gb; finish += timedelta(hours=h)
+        print(f"{al + ' ' + name:28}{sum(state[k][0] for k in keys):>8}/{len(keys):<3}{sum(state[k][1] for k in keys):>8}/{len(keys):<3}{h:>10.1f}{gb:>10.1f}  {finish:%a %d %b %H:%M}" if h else
+              f"{al + ' ' + name:28}{sum(state[k][0] for k in keys):>8}/{len(keys):<3}{sum(state[k][1] for k in keys):>8}/{len(keys):<3}{'-':>10}{gb:>10.1f}")
     free = shutil.disk_usage(root).free / 1e9
-    print(f"total: {left_h:.0f} h of training left ({left_h / 24:.1f} days); {left_gb:.0f} GB still to write, {free:.0f} GB free, 10 GB reserve -> "
-          f"{'sufficient' if free - left_gb > 10 else 'NOT sufficient'}")
+    print(f"total: {sum(v[0] for v in state.values())}/{len(state)} trained, {total_h:.1f} h left ({total_h / 24:.1f} days), overhead {over:.0f} s per run; {total_gb:.1f} GB still to write, "
+          f"{free:.0f} GB free, 10 GB reserve -> {'sufficient' if free - total_gb > 10 else 'NOT sufficient'}")
 
 
 def fmt(x):
@@ -163,17 +210,20 @@ def main():
                                                       training_x_inference=four, asymmetric_minus_nll_common_decoder=common), indent=1))
     if not rows:
         print("no evaluated runs yet"); return
+    if args.root:
+        checkpoint_tables()
     plot(rows)
     for env, name in ENVS:
         print(f"\n{name}  (mean over seeds; n = seeds evaluated)")
-        print(f"{'transitions':>11} {'arm':>7} {'n':>2} {'S_TV_A':>7} {'heldout':>8} {'int.pur':>8} {'I_norm':>7} {'bits':>7} {'plateau':>8}")
+        print(f"{'transitions':>11} {'arm':>7} {'n':>2} {'S_TV_A':>7} {'heldout':>8} {'int.pur':>8} {'I_norm':>7} {'bits':>7} {'plateau':>8} {'S_hard':>7} {'S_corr':>7} {'clones/cell':>11} {'util':>6} {'cover':>6}")
         for n in SIZES:
             for a in ARMS:
                 g = agg.get(f"{env}/{n}/{a}")
                 if g:
                     print(f"{n:>11} {a:>7} {g['S_TV_A']['n']:>2} {g['S_TV_A']['mean']:7.4f} {g['heldout_similarity']['mean']:8.4f} "
                           f"{g['interior_purity']['mean']:8.4f} {g['I_norm']['mean']:7.4f} {g['heldout_nll_bits']['mean']:7.4f} "
-                          f"{g['iterations_to_plateau']['mean']:8.0f}")
+                          f"{g['iterations_to_plateau']['mean']:8.0f} {fmt(g['S_hard']['mean']):>7} {fmt(g['S_corrected']['mean']):>7} "
+                          f"{fmt(g['clones_per_cell']['mean']):>11} {g['clone_utilisation']['mean']:6.3f} {g['state_coverage']['mean']:6.3f}")
         print(f"\n{name}: held-out similarity, mean over seeds, under each decoder (own decoder starred); recovered = own >= {RECOVERED}")
         print(f"{'transitions':>11} {'arm':>7} {'full':>7} {'lag1':>7} {'recovered (95% CI)':>20} {'per seed (own / other)':>s}")
         for n in SIZES:
@@ -202,7 +252,7 @@ def plot(rows):
                 pts = [(r["transitions"], r[m]) for r in rows if r["environment"] == env and r["arm"] == a]
                 if not pts:
                     continue
-                off = 1 + 0.03 * (k - 2)                                  # small horizontal offset so seeds don't overlap
+                off = 1 + 0.02 * (k - 3)                                  # small horizontal offset so seeds don't overlap
                 A.scatter([x * off for x, _ in pts], [y for _, y in pts], s=16, color=COLOURS[a], alpha=0.55, lw=0, zorder=3)
                 xs = sorted({x for x, _ in pts}); ms = [np.mean([y for x2, y in pts if x2 == x]) for x in xs]
                 A.plot([x * off for x in xs], ms, color=COLOURS[a], lw=2, marker="o", ms=5, label=a, zorder=4,
@@ -212,7 +262,7 @@ def plot(rows):
             if j == 1:
                 A.set_xlabel("training transitions (nested prefixes)")
     h, l = ax[0, 0].get_legend_handles_labels()
-    fig.legend(h, l, loc="upper center", ncol=5, frameon=False, bbox_to_anchor=(0.5, 1.0))
+    fig.legend(h, l, loc="upper center", ncol=len(h), frameon=False, bbox_to_anchor=(0.5, 1.0))
     fig.text(0.5, 0.005, "lines: mean over seeds; dots: individual seeds", ha="center", color=ink2, fontsize=8)
     fig.tight_layout(rect=(0, 0.02, 1, 0.96)); fig.savefig(REP / "similarity_vs_size.png", dpi=150); plt.close(fig)
 
@@ -234,7 +284,7 @@ def plot(rows):
         for hh, ll in zip(*A.get_legend_handles_labels()):
             if ll not in l:
                 h.append(hh); l.append(ll)
-    fig.legend(h, l, loc="upper center", ncol=5, frameon=False, bbox_to_anchor=(0.5, 1.0))
+    fig.legend(h, l, loc="upper center", ncol=len(h), frameon=False, bbox_to_anchor=(0.5, 1.0))
     fig.text(0.5, 0.005, "one line per seed; retained checkpoints 50 ... 20,000", ha="center", color=ink2, fontsize=8)
     fig.tight_layout(rect=(0, 0.02, 1, 0.95)); fig.savefig(REP / "convergence.png", dpi=150); plt.close(fig)
 

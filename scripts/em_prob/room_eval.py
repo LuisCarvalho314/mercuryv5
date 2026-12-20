@@ -13,6 +13,8 @@ Unchanged existing evaluators (as matched_eval.py / heldout_loo.py on level 23, 
                   compute_fixed_map_precision_details restricted to timesteps in interior cells
   held-out        (final checkpoint) leave-one-walk-in: deep_cscg_dynamics_eval.cell_metrics' heldout_hard on the
                   other 99 walks for each calibration walk (heldout_loo.py, unchanged definition), decodes reused
+  consolidation   (matched decoder, every checkpoint -> consolidation.json, beside the unchanged canonical.json) how many clones
+                  stand for a cell, and the similarity corrected for duplicated clones: see consolidation()
 Every retained checkpoint of the run is evaluated (canonical); the decoded walks of the final checkpoint are cached.
 Cross-inference (frozen parameters, same walks and metrics): every run is also decoded with the other family's
 existing decoder -- 'full' = the conventional full-walk posterior marginal (evaluate_frozen_cscg_snapshot), 'lag1' =
@@ -190,6 +192,32 @@ def leave_one_walk_in(T, P, walks, gt, decoded):
                        for k, a in v.items()}, per_calibration_walk=rows)
 
 
+def consolidation(T, P, walks, gt, decoded):
+    """Clone duplication of one checkpoint, and its transition similarity with and without the penalty for it.
+
+    A clone is mapped to the cell it is most often decoded in. The canonical similarity counts transitions into clones that
+    are never decoded on the walks as errors, also when such a clone duplicates a decoded one. `S_corrected` maps each of
+    them to the cell the ground truth assigns to the largest part of its inflow from decoded clones (inflow that belongs to
+    other cells stays an error); `S_hard` is the same score without this step (its counterpart of S_TV_A). Decoded clones
+    are treated identically in both, so a wrong map is not repaired."""
+    K = len(P["clone_obs"]); positions = np.asarray(pp.exact_cartesian_reference_positions(int(P["level"]))); n = len(positions)
+    T_cell = dd.cell_transitions(positions, dd.infer_displacements(np.asarray(gt["T_GT"]), positions)); Tn = row_normalise(T)
+    W = [dict(a=np.argmax(np.asarray(a), axis=1)[1:], pos=np.asarray(t, np.int64)) for a, t in zip(walks["filtered_actions_per_walk"], walks["gt_exact_per_walk"])]
+    C = np.zeros((K, n)); [np.add.at(C, (d, w["pos"]), 1) for d, w in zip(decoded, W)]
+    H = hard_source_weights(decoded, W, K, n); N_ai = H.sum(1); used = C.sum(1) > 0; cell = C.argmax(1)
+    flow = np.einsum("akc,akl,acj->lj", H, Tn, T_cell, optimize=True); spare = ~used & (flow.sum(1) > 0)
+
+    def similarity(mapped, cells):
+        M = np.zeros((K, n)); M[np.flatnonzero(mapped), cells[mapped]] = 1
+        return 1 - dd.action_tv(dd.soft_projection(Tn, M, H), T_cell, N_ai > 0, N_ai)[0]
+    full = np.where(used, cell, flow.argmax(1)); mass = flow[spare].sum()
+    per_cell = np.bincount(cell[used], minlength=n)
+    return dict(S_hard=similarity(used, cell), S_corrected=similarity(used | spare, full), clones_decoded=int(used.sum()),
+                cells_covered=int((per_cell > 0).sum()), clones_per_cell=float(used.sum() / max((per_cell > 0).sum(), 1)),
+                duplicated_cells=int((per_cell > 1).sum()), spare_inflow=float(mass / flow.sum()),
+                spare_agreement=float(flow[spare].max(1).sum() / mass) if mass > 0 else None)
+
+
 class RunEval:
     """Evaluation files of one (run, decoder): canonical.json grows checkpoint by checkpoint, then the final records."""
 
@@ -200,13 +228,18 @@ class RunEval:
         steps = sorted(int(f.stem.split("=")[1]) for f in self.run.glob("iteration=*.npz"))
         self.final = int(json.loads(done.read_text())["iterations"]) if done.exists() else None; assert self.final is None or self.final in steps
         self.rows = json.loads((self.out / "canonical.json").read_text())["rows"] if (self.out / "canonical.json").exists() else []
-        have = {r["step"] for r in self.rows}; self.todo = [k for k in steps if k not in have]
+        have = {r["step"] for r in self.rows}; self.matched = decoder == matched_decoder(arm)
+        f = self.out / "consolidation.json"; self.extra = json.loads(f.read_text())["rows"] if f.exists() else []
+        self.have = have; self.extra_have = {r["step"] for r in self.extra}
+        self.todo = [k for k in steps if k not in have or self.matched and k not in self.extra_have]
 
     def tensor(self, k):
         return np.load(self.run / f"iteration={k}.npz")["T"].astype(np.float64)
 
     def score(self, k, T, pre=None):
         walks, gt, source = self.ctx; out, decoder = self.out, self.decoder
+        if k in self.have:                                       # evaluated before consolidation.json existed: add only that
+            return self.consolidate(k, T, decode(T, decoder, self.P, walks, self.n_train, pre)[0])
         row, record, decoded = canonical(T, self.arm, self.P, walks, gt, source, k, self.n_train, decoder, pre); self.rows.append(dict(row, decoder=decoder))
         if k == self.final:
             (out / "record_final.json").write_text(json.dumps(record))
@@ -215,6 +248,13 @@ class RunEval:
                                                             decoder_precision=BATCH["dtype"] if BACKEND == "jax" else "float32 (full) / float64 (lag1)",
                                                             decoder_role="training_matched" if decoder == matched_decoder(self.arm) else "cross_inference",
                                                             ground_truth_checksum=gt["checksum"], rows=sorted(self.rows, key=lambda r: r["step"])), indent=1))
+        if self.matched:
+            self.consolidate(k, T, decoded)
+
+    def consolidate(self, k, T, decoded):
+        walks, gt, _ = self.ctx; self.extra.append(dict(step=k, **consolidation(T, self.P, walks, gt, decoded))); f = self.out / "consolidation.json"
+        f.with_suffix(".tmp").write_text(json.dumps(dict(decoder=self.decoder, rows=sorted(self.extra, key=lambda r: r["step"])), indent=1))
+        os.replace(f.with_suffix(".tmp"), f)
 
     def finish(self):
         """Leave-one-walk-in score of the final checkpoint and the run's summary (None while the run is unfinished)."""

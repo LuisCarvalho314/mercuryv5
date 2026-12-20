@@ -9,7 +9,9 @@ Restart-safe: finished trainings (done.json with the requested iterations) and e
 skipped; with --train-batch B, up to B seeds of one condition and arm train in one process (room_train's batch), and with
 --eval-batch R, up to R finished runs of one room and clone layout are evaluated in one process (room_eval's model
 batches); every run keeps its own files, is evaluated as soon as it finishes, and fails on its own. An interrupted
-training resumes from its latest.npz. Status -> <out>/sweep_status.json, logs ->
+training resumes from its latest.npz. --schedule FILE gives the runs and their priority explicitly (lines "<problem dir> <arm> ...").
+Trainings already running when the scheduler starts (left by an earlier scheduler) are adopted: they keep their slot, are
+not started again and are evaluated when they finish, so a scheduler can be replaced without touching its workers. Status -> <out>/sweep_status.json, logs ->
 <problem>/logs/.
 
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/room_sweep.py --sizes 12 11 10 9 8 7 6 --seeds 0
@@ -72,12 +74,38 @@ def launch(cmd, log, env=None):
     return subprocess.Popen(cmd, stdout=log.open("a"), stderr=subprocess.STDOUT, cwd=ROOT, env={**os.environ, **(env or {})})
 
 
+class Adopted:
+    """A training process started by an earlier scheduler, with the part of Popen's interface used below."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        import os
+        try:
+            os.kill(self.pid, 0); return None
+        except ProcessLookupError:
+            return 0                                         # its exit code is unknown; done.json tells whether it finished
+
+
+def live_trainings():
+    """[(pid, [(problem dir, arm), ...])] of the room_train.py processes of this machine."""
+    out = []
+    for l in subprocess.run(["ps", "-axwwo", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+        pid, *c = l.split()
+        if len(c) > 1 and "python" in Path(c[0]).name.lower() and any(x.endswith("room_train.py") for x in c[1:4]) and "--problem" in c and "--arm" in c:
+            i = c.index("--problem") + 1; j = next(k for k in range(i, len(c)) if c[k].startswith("--"))
+            out.append((int(pid), [(Path(d).resolve(), c[c.index("--arm") + 1]) for d in c[i:j]]))
+    return out
+
+
 def main():
     import os
     import numpy as np
     p = argparse.ArgumentParser()
     p.add_argument("--sizes", type=int, nargs="+", default=[12, 11, 10, 9, 8, 7, 6]); p.add_argument("--seeds", type=int, nargs="+", default=[0])
     p.add_argument("--problems", nargs="+", help="problem directories in priority order (replaces --sizes / --seeds)")
+    p.add_argument("--schedule", type=Path, help='runs in priority order, lines "<problem dir> <arm> ..." (replaces --problems and --arms)')
     p.add_argument("--arms", nargs="+", default=list(ARMS)); p.add_argument("--iterations", type=int, default=20000)
     p.add_argument("--train-slots", type=int, default=6); p.add_argument("--eval-slots", type=int, default=1)
     p.add_argument("--single-thread", action="store_true", help="one XLA / BLAS thread per training process")
@@ -103,7 +131,10 @@ def main():
         events.append(dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), event=msg)); print(events[-1], flush=True)
 
     # 1. problems and evaluation walk caches (sequential; cheap)
-    if args.problems:
+    if args.schedule:
+        runs = list(dict.fromkeys((Path(d).resolve(), a) for d, *arms in map(str.split, args.schedule.read_text().splitlines()) for a in arms))
+        dirs = list(dict.fromkeys(d for d, _ in runs))
+    elif args.problems:
         dirs = [Path(d).resolve() for d in args.problems]
     else:
         dirs = [pdir(N, s) for s in args.seeds for N in sorted(args.sizes, reverse=True)]
@@ -125,8 +156,16 @@ def main():
     log_event(f"{len(dirs)} problems and walk caches ready")
     room = {d: (int(np.load(d / 'problem.npz')['level']), layout_of(d).tobytes()) for d in dirs}      # what an evaluation batch shares
 
-    pending_train = [(d, a) for d in dirs for a in args.arms if not trained(d, a, args.iterations)]
-    pending_eval = [(d, a) for d in dirs for a in args.arms if trained(d, a, args.iterations) and not evaluated(d, a)]
+    if not args.schedule:
+        runs = [(d, a) for d in dirs for a in args.arms]
+    for pid, left in live_trainings():
+        if left := [x for x in left if x in runs and not trained(*x, args.iterations)]:
+            key = ("train", str(left[0][0] / "logs" / f"train_{left[0][1]}.log"), time.time(), pid)
+            running[key] = (Adopted(pid), "train", memory_gb(left[0][0], len(left))); running_runs[key] = left
+            log_event(f"adopted running training {', '.join(label(d) for d, _ in left)} {left[0][1]} (pid {pid})")
+    adopted = [x for v in running_runs.values() for x in v]
+    pending_train = [x for x in runs if x not in adopted and not trained(*x, args.iterations)]
+    pending_eval = [x for x in runs if x not in adopted and trained(*x, args.iterations) and not evaluated(*x)]
     while pending_train or pending_eval or running:
         for key, (proc, kind, m) in list(running.items()):
             rc = proc.poll(); left = running_runs[key]
