@@ -9,7 +9,7 @@ within (environment, size, seed); mean and SD over seeds. Partial results are re
 Cross-inference: each run is also read under the other family's decoder (eval/<arm>/cross_decoder=<d>/, room_eval.py);
 the per-seed table carries both, and the summary gives the four training x inference combinations (conventional /
 asymmetric training x full / lag-1 decoding), the asymmetric - nll differences under each common decoder, and the
-recovery count (held-out similarity >= 0.99 under the arm's own decoder).
+recovery count (held-out similarity >= 0.99, or 0.95 for the capacity study, under the arm's own decoder).
 -> em_rooms/dataset_size/{per_seed.csv, summary.json, similarity_vs_size.png, convergence.png}
 
 PYTHONPATH=.:src .venv/bin/python scripts/em_prob/ablation_report.py
@@ -71,6 +71,7 @@ def stats(v):
                 values=v.tolist())
 
 
+RECOVERED = 0.99
 AGG40 = dict(GT=dict(L23=220, N6=270, N7=125, R9x5=180), GT2=dict(L23=80, N6=90, N7=36, R9x5=55), U50=dict(L23=40, N6=40, N7=40, R9x5=40))
 MB = dict(GT=2.8, GT2=3.6, U50=34.)                                # run + evaluation files
 
@@ -105,13 +106,15 @@ def recovery(k, n, z=1.959964):
 
 
 def main():
-    global OUT, REP, ENVS, SIZES
+    global OUT, REP, ENVS, SIZES, RECOVERED
     p = argparse.ArgumentParser(); p.add_argument("--root", type=Path); p.add_argument("--allocation", default="GT")
     p.add_argument("--sizes", type=int, nargs="+", default=list(SIZES)); p.add_argument("--progress", action="store_true")
+    p.add_argument("--recovered", type=float, help="held-out similarity that counts as recovered (default 0.95 with --root, else 0.99)")
     args = p.parse_args()
     if args.progress:
         return progress(args.root.resolve())
     SIZES = tuple(args.sizes)
+    RECOVERED = args.recovered or (0.95 if args.root else 0.99)
     if args.root:
         OUT = args.root.resolve(); REP = OUT / "report" / args.allocation
     if args.allocation != "GT":
@@ -144,7 +147,7 @@ def main():
                 if sel:
                     four[f"{env}/{n}/{a}"] = {d: {k: stats([r[f"{d}_{k}"] for r in sel]) for k in ("heldout_similarity", "S_TV_A", "interior_purity")}
                                              for d in ("full", "lag1")}
-                    four[f"{env}/{n}/{a}"]["recovered"] = recovery(sum(r["heldout_similarity"] >= 0.99 for r in sel), len(sel))
+                    four[f"{env}/{n}/{a}"]["recovered"] = recovery(sum(r["heldout_similarity"] >= RECOVERED for r in sel), len(sel))
                 if a in ("nll", "oracle"):
                     continue
                 pairs = [(r, q) for r in sel for q in rows if (q["environment"], q["transitions"], q["arm"], q["seed"]) == (env, n, "nll", r["seed"])]
@@ -152,7 +155,7 @@ def main():
                     common[f"{env}/{n}/{a}-nll"] = {d: stats([r[f"{d}_heldout_similarity"] - q[f"{d}_heldout_similarity"] for r, q in pairs
                                                               if r[f"{d}_heldout_similarity"] is not None and q[f"{d}_heldout_similarity"] is not None])
                                                     for d in ("full", "lag1")}
-    (REP / "summary.json").write_text(json.dumps(dict(seeds_present=seeds, runs=len(rows), aggregate=agg, asymmetric_minus_nll=adv,
+    (REP / "summary.json").write_text(json.dumps(dict(seeds_present=seeds, runs=len(rows), recovered_threshold=RECOVERED, aggregate=agg, asymmetric_minus_nll=adv,
                                                       training_x_inference=four, asymmetric_minus_nll_common_decoder=common), indent=1))
     if not rows:
         print("no evaluated runs yet"); return
@@ -167,7 +170,7 @@ def main():
                     print(f"{n:>11} {a:>7} {g['S_TV_A']['n']:>2} {g['S_TV_A']['mean']:7.4f} {g['heldout_similarity']['mean']:8.4f} "
                           f"{g['interior_purity']['mean']:8.4f} {g['I_norm']['mean']:7.4f} {g['heldout_nll_bits']['mean']:7.4f} "
                           f"{g['iterations_to_plateau']['mean']:8.0f}")
-        print(f"\n{name}: held-out similarity, mean over seeds, under each decoder (own decoder starred); recovered = own >= 0.99")
+        print(f"\n{name}: held-out similarity, mean over seeds, under each decoder (own decoder starred); recovered = own >= {RECOVERED}")
         print(f"{'transitions':>11} {'arm':>7} {'full':>7} {'lag1':>7} {'recovered (95% CI)':>20} {'per seed (own / other)':>s}")
         for n in SIZES:
             for a in ARMS:
