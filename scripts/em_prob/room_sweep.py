@@ -28,8 +28,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent; ROOT = HERE.parents[1]
 OUT = ROOT / "results/diagnostics/em_rooms"
-JAX_PY = ROOT / ".venv-jax/bin/python"
-PROJECT_PY = ROOT.parents[2] / ".venv/bin/python"
+UNIFIED_PY = ROOT / ".venv/bin/python"                     # unified uv environment (uv sync --extra cpu|cuda): one interpreter
+JAX_PY = UNIFIED_PY if UNIFIED_PY.exists() else ROOT / ".venv-jax/bin/python"                 # legacy: separate JAX venv
+PROJECT_PY = UNIFIED_PY if UNIFIED_PY.exists() else ROOT.parents[2] / ".venv/bin/python"      # legacy: worktree of the main checkout
 ARMS = ("nll", "hl040", "hl080", "hl160", "oracle")
 ENV = dict(PYTHONPATH=f"{ROOT}:{ROOT / 'src'}")
 

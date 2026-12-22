@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space")
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists())
 OUT = Path(__file__).resolve().parent
 H = (0, 1, 2, 4, 8, 16, 32, 64); HMAX = 64; PER = 64; STRIDES = (1, 8, 16, 32, 64); DRAWS = 8; OFFSET_SEED = 20261221
 CKPTS = {  # label: (room dir, arm, iteration)

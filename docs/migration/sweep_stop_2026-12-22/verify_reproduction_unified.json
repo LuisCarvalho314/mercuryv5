@@ -1,0 +1,91 @@
+{
+ "jax": "0.12.1",
+ "python": "/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space/.venv/bin/python",
+ "jax_file": "/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space/.venv/lib/python3.13/site-packages/jax/__init__.py",
+ "cases": [
+  {
+   "problem": "L23_n10000",
+   "seed": 0,
+   "arm": "nll",
+   "step": 20000,
+   "decoder": "full",
+   "max_abs_diff": 1.2517982879434175e-08,
+   "worst_field": "heldout_nll_bits",
+   "S_TV_A": [
+    0.8923044713350441,
+    0.8923044713350441
+   ],
+   "seconds": 11.2
+  },
+  {
+   "problem": "N6_GT2_n20000",
+   "seed": 3,
+   "arm": "hl040",
+   "step": 20000,
+   "decoder": "lag1",
+   "max_abs_diff": 7.560826852048841e-06,
+   "worst_field": "interior_purity",
+   "S_TV_A": [
+    0.8644058403819548,
+    0.8644058403819548
+   ],
+   "seconds": 0.6
+  },
+  {
+   "problem": "N7_n40000",
+   "seed": 5,
+   "arm": "hl080",
+   "step": 5000,
+   "decoder": "lag1",
+   "max_abs_diff": 1.516045031180191e-08,
+   "worst_field": "heldout_nll_bits",
+   "S_TV_A": [
+    0.8660299334908821,
+    0.8660299334908821
+   ],
+   "seconds": 0.4
+  },
+  {
+   "problem": "R9x5_GT2_n5000",
+   "seed": 7,
+   "arm": "nll",
+   "step": 1000,
+   "decoder": "full",
+   "max_abs_diff": 2.5817768534164287e-08,
+   "worst_field": "heldout_nll_bits",
+   "S_TV_A": [
+    0.8046888923987499,
+    0.8046888923987499
+   ],
+   "seconds": 4.7
+  },
+  {
+   "problem": "L23_GT2_n5000",
+   "seed": 2,
+   "arm": "hl160",
+   "step": 20000,
+   "decoder": "full",
+   "max_abs_diff": 2.171800107808597e-08,
+   "worst_field": "heldout_nll_bits",
+   "S_TV_A": [
+    0.9350659410779965,
+    0.9350659410779965
+   ],
+   "seconds": 3.1
+  },
+  {
+   "problem": "N7_GT2_n10000",
+   "seed": 8,
+   "arm": "nll",
+   "step": 2000,
+   "decoder": "lag1",
+   "max_abs_diff": 6.519608665867677e-08,
+   "worst_field": "heldout_nll_bits",
+   "S_TV_A": [
+    0.9960450158891276,
+    0.9960450158891276
+   ],
+   "seconds": 1.8
+  }
+ ]
+}

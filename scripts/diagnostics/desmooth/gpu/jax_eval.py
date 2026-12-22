@@ -13,15 +13,17 @@ from __future__ import annotations
 import os, sys
 from pathlib import Path
 import numpy as np
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space")
+ROOT = Path(__file__).resolve().parents[4]                      # repository root (tracked copy under scripts/diagnostics)
 
 
 def setup(device):
     if device == "gpu":
         os.environ.setdefault("JAX_PLATFORMS", "mps")
-    site = str(next((ROOT / (".venv-jax" if device == "cpu" else ".venv-jaxmps") / "lib").glob("python3.*")) / "site-packages")
-    if site not in sys.path:
-        sys.path.append(site)
+    import importlib.util
+    if importlib.util.find_spec("jax") is None:                  # legacy layout (unified uv env: JAX installed)
+        site = str(next((ROOT / (".venv-jax" if device == "cpu" else ".venv-jaxmps") / "lib").glob("python3.*")) / "site-packages")
+        if site not in sys.path:
+            sys.path.append(site)
     sys.path.insert(0, str(ROOT / "scripts/em_prob")); sys.path.insert(0, str(ROOT / "scripts"))
     import em_core  # noqa: F401  (CPU / threading flags before JAX starts)
     import jax

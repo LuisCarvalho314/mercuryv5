@@ -36,6 +36,19 @@ dependencies = [
     "xgboost>=3.2.0",
 ]
 
+[project.optional-dependencies]
+# JAX backends (one per environment; scripts/em_prob and the diagnostics import JAX directly when it is installed here)
+cpu = ["jax==0.12.1"]                                            # CPU, as used by the capacity sweep (training and evaluation)
+mps = [                                                          # Apple GPU (jax-mps plugin, float32 only): desmoothing evaluator
+    "jax==0.11.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "jaxlib==0.11.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "jax-mps==0.11.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+cuda = ["jax[cuda12]==0.12.1; sys_platform == 'linux'"]          # NVIDIA GPU (Linux / WSL2), next training phase
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "mps" }], [{ extra = "mps" }, { extra = "cuda" }]]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

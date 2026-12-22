@@ -54,7 +54,7 @@ def room_problem(N=6, seed=0, rand_prob=0.8, per_state=1000):
 
 def references(path):
     """Project venv: CHMM updateC counts and distillation.replay_terms D for the saved cases."""
-    sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(ROOT.parents[2] / "external/naturecomm_cscg")]
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT), str((ROOT if (ROOT / "external/naturecomm_cscg").exists() else ROOT.parents[2]) / "external/naturecomm_cscg")]
     import chmm_actions as ch
     from mercury_runs.algorithms.cscg import distillation as ds
     z = dict(np.load(path)); x, a = z["x"].astype(np.int64), z["a"].astype(np.int64)
@@ -126,7 +126,7 @@ def main():
             tmp = OUT / "validation" / "packed_refs.npz"; tmp.parent.mkdir(parents=True, exist_ok=True)
             np.savez(tmp, x=P["x"], a=P["a"], clone_obs=P["clone_obs"], T_xi=np.asarray(T0), T_asym=np.asarray(Ta),
                      R_asym=np.asarray(Ra), T_oracle=np.asarray(T0), R_oracle=np.asarray(R_or))
-            subprocess.run([str(ROOT.parents[2] / ".venv/bin/python"), __file__, "--references", str(tmp)], check=True)
+            subprocess.run([str(ROOT / ".venv/bin/python" if (ROOT / ".venv/bin/python").exists() else ROOT.parents[2] / ".venv/bin/python"), __file__, "--references", str(tmp)], check=True)
             est = dict(np.load(tmp.with_name("references_out.npz")))
             res[f"{case}_em_vs_established"] = dict(
                 xi_vs_chmm_updateC=float(np.abs(ref["xi"] - est["chmm_xi"]).max()),

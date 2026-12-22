@@ -4,7 +4,7 @@ mode train: metrics.Metrics.assignment on the training stream (JAX venv): eff cl
 import json, os, sys, time
 from pathlib import Path
 import numpy as np
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space"); HERE = Path(__file__).resolve().parent; B = HERE.parent
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists()); HERE = Path(__file__).resolve().parent; B = HERE.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "scripts/em_prob"), str(ROOT / "scripts")]; os.chdir(ROOT)
 CAP = ROOT / "results/diagnostics/capacity_fp32"; STEPS = (0, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 20000)
 PROBS = dict(GT=(CAP / "L23_n5000/seed=7", B), GT2=(CAP / "L23_GT2_n5000/seed=0", B / "GT2_seed0"))

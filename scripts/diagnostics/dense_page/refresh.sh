@@ -1,6 +1,6 @@
 #!/bin/bash
 # Rebuild the dense page every 30 minutes until the sweep's scheduler exits, then once more.
-cd /Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space || exit 1
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)" || exit 1
 C=results/diagnostics/capacity_fp32; P=../../../.venv/bin/python; export PYTHONPATH=.:src
 while :; do
   pgrep -f "room_sweep.py --schedule" >/dev/null; alive=$?

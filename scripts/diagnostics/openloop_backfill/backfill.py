@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space")
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists())
 HERE = Path(__file__).resolve().parent; RES = HERE / "results"
 CAP = ROOT / "results/diagnostics/capacity_fp32"
 ROOMS = ("L23", "N6", "N7", "R9x5"); SEEDS = (0, 1, 2); ITER = 20000; STRIDE = 16; BATCH = 8; POLL = 1800

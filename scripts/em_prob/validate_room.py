@@ -7,10 +7,10 @@ import argparse, json, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 HERE = Path(__file__).resolve().parent; ROOT = HERE.parents[1]; sys.path.insert(0, str(HERE))
-OUT = ROOT / "results/diagnostics/em_rooms"; PROJECT_PY = ROOT.parents[2] / ".venv/bin/python"
+OUT = ROOT / "results/diagnostics/em_rooms"; PROJECT_PY = ROOT / ".venv/bin/python" if (ROOT / ".venv/bin/python").exists() else ROOT.parents[2] / ".venv/bin/python"
 
 def chmm_trajectory(path, iterations):
-    sys.path[:0] = [str(ROOT.parents[2] / "external/naturecomm_cscg")]; import chmm_actions as ch
+    sys.path[:0] = [str((ROOT if (ROOT / "external/naturecomm_cscg").exists() else ROOT.parents[2]) / "external/naturecomm_cscg")]; import chmm_actions as ch
     z = dict(np.load(path)); x, a = z["x"].astype(np.int64), z["a"].astype(np.int64)
     m = ch.CHMM(np.bincount(z["clone_obs"]).astype(np.int64), x, np.r_[a, 0], pseudocount=0.002, dtype=np.float64, seed=0)
     m.T = z["T_xi"].copy(); t0 = time.perf_counter()

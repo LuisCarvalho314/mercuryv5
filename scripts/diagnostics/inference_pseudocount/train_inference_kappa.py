@@ -24,7 +24,7 @@ positive -> 0 (pruning); entries ever recruited. Checkpoints keep S, Ti, R and C
 import json, sys, time
 from pathlib import Path
 import numpy as np
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space"); sys.path.insert(0, str(ROOT / "scripts/em_prob"))
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists()); sys.path.insert(0, str(ROOT / "scripts/em_prob"))
 import em_core as ec  # noqa: E402  (CPU, single-thread XLA flags)
 import jax, jax.numpy as jnp  # noqa: E402
 jax.config.update("jax_enable_x64", False)

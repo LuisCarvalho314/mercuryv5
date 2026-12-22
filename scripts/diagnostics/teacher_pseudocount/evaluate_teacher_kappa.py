@@ -3,7 +3,7 @@ every retained student checkpoint, plus the final teacher. Failures (e.g. zero-p
 import json, sys, time, os, traceback
 from pathlib import Path
 import numpy as np
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space"); sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "scripts/em_prob"), str(ROOT / "scripts")]
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists()); sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "scripts/em_prob"), str(ROOT / "scripts")]
 os.chdir(ROOT)
 import room_eval as re_
 HERE = Path(__file__).resolve().parent; ORIG = ROOT / "results/diagnostics/capacity_fp32/L23_n5000/seed=7"; RUN = HERE / (sys.argv[1] if len(sys.argv) > 1 else "run"); OUT = sys.argv[2] if len(sys.argv) > 2 else "teacher_kappa_eval.json"

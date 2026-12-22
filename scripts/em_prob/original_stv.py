@@ -35,7 +35,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent; ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(Path("/Users/lcarv/PycharmProjects/mercuryv5/external/naturecomm_cscg")))
+sys.path.insert(0, str(next(_p / "external/naturecomm_cscg" for _p in Path(__file__).resolve().parents if (_p / "external/naturecomm_cscg").exists())))
 import chmm_actions as ch  # noqa: E402
 from mercury_runs.algorithms.cscg.prepare import align_post_step_actions_to_cscg  # noqa: E402
 from mercury_runs.infrastructure import paper_precision as pp  # noqa: E402

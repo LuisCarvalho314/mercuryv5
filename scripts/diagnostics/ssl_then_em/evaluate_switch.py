@@ -3,7 +3,7 @@ for: the original nll and hl080 runs of L23_n5000 seed 7, and nll initialised fr
 import json, sys, time
 from pathlib import Path
 import numpy as np
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space"); sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "scripts/em_prob"), str(ROOT / "scripts")]
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists()); sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "scripts/em_prob"), str(ROOT / "scripts")]
 import os; os.chdir(ROOT)
 import room_eval as re_
 HERE = Path(__file__).resolve().parent; ORIG = ROOT / "results/diagnostics/capacity_fp32/L23_n5000/seed=7"; SW = HERE / "L23_n5000/seed=7"

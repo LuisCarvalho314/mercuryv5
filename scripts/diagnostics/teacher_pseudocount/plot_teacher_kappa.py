@@ -21,7 +21,7 @@ for a, (key, lab) in zip(ax, M):
         a.set_yscale("log")
     a.set_xscale("log"); a.set_xlabel("Training iteration (log scale)"); a.set_title(lab, loc="left", fontsize=9.5, color="#0b0b0b"); a.grid(color="#e1e0d9", lw=.7); a.set_axisbelow(True)
 ax[0].legend(frameon=False, fontsize=8.5, loc="lower right")
-b = [json.loads(l) for l in open(Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space/results/diagnostics/capacity_fp32/L23_n5000/seed=7/runs/hl080/history.jsonl"))]
+b = [json.loads(l) for l in open((next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists()) / "results/diagnostics/capacity_fp32/L23_n5000/seed=7/runs/hl080/history.jsonl"))]
 a = ax[3]
 a.plot([max(r["iteration"], 1) for r in b], [r["nll"] for r in b], color="#0e3d7e", lw=2, marker="o", ms=4.5, mec="white", mew=1, label="Shared κ = 2e-3")
 hh = [r for r in h if r["iteration"] in (0, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 19999)]

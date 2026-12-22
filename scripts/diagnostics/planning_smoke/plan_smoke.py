@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space")
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists())
 OUT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "results/diagnostics/calibration_methods_smoke"))
 import calib_study as cs  # noqa: E402  (sets paths, chdir to ROOT)

@@ -4,7 +4,7 @@ C = counts(T_k, R_k) (SSL hl080, teacher targets) or counts(T_k) (EM). Equals th
 import sys
 from pathlib import Path
 import numpy as np
-sys.path.insert(0, "/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space/scripts/em_prob")
+sys.path.insert(0, str(next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists()) / "scripts/em_prob"))
 import em_core as ec, jax, jax.numpy as jnp  # noqa: E401,E402
 jax.config.update("jax_enable_x64", False); KAPPA = 0.002
 src, tag, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]); out.mkdir(parents=True, exist_ok=True)

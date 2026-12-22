@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Sequential comparison on identical units; monitor runs throughout (phase file marks the configuration).
-cd /Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)" || exit 1
 G=results/diagnostics/desmooth/gpu; T=$G/trial; PY=../../../.venv/bin/python
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1
 rm -f $T/cmp.stop; U=$T/cmp.units.json

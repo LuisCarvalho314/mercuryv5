@@ -1,0 +1,12 @@
+{
+ "counts": {
+  "checkpoint_npz": 18336,
+  "problem_npz": 800,
+  "done_json": 1753,
+  "eval_json": 12264,
+  "problem_json": 800,
+  "desmooth_json": 15777,
+  "report_files": 13
+ },
+ "problems": []
+}

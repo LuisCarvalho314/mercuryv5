@@ -1,6 +1,6 @@
 #!/bin/bash
 D=/Users/lcarv/.claude/jobs/0f72fa63/tmp/filter
-cd /Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)" || exit 1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 PY=(nice -n 15 ../../../.venv/bin/python $D/filter_bench.py)
 rm -rf $D/jax_cache; mkdir -p $D/runs; echo "start $(date +%s)" > $D/bench.log

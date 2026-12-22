@@ -8,7 +8,7 @@ Results cached per (arm, tensor, step) in eval/; rerun skips cached entries."""
 import json, os, sys, time, traceback
 from pathlib import Path
 import numpy as np
-ROOT = Path("/Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space")
+ROOT = next(_p for _p in Path(__file__).resolve().parents if (_p / "pyproject.toml").exists())
 sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "scripts/em_prob"), str(ROOT / "scripts"), str(ROOT / "results/diagnostics/openloop_backfill")]
 os.chdir(ROOT)
 import backfill as bk  # noqa: E402  (adds filter/stride/calibration modules to the path; __main__-guarded)

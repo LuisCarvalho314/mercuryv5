@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Optimised hybrid (direct submission) vs GPU-resident, vs cpu64; identical units (cmp.units.json = 24 units, backfill order).
-cd /Users/lcarv/PycharmProjects/mercuryv5/.claude/worktrees/em-prob-space
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)" || exit 1
 G=results/diagnostics/desmooth/gpu; T=$G/trial; PY=../../../.venv/bin/python; S=$T/d.sock
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1
 OUT=/private/tmp/claude-501/-Users-lcarv-PycharmProjects-mercuryv5/0f72fa63-22ed-483d-9f57-0d070175982b/tasks/b2n8fkmlv.output

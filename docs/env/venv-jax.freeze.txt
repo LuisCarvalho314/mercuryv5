@@ -1,0 +1,6 @@
+jax==0.12.1
+jaxlib==0.12.1
+ml-dtypes==0.7.0
+numpy==2.5.5
+opt-einsum==3.4.0
+scipy==1.18.1

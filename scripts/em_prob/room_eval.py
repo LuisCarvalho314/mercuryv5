@@ -49,7 +49,7 @@ from scripts.analysis.cscg_distillation_canonical_report import canonical_metric
 from scripts.analysis.deep_cscg_dynamics_eval import hard_source_weights, row_normalise, soft_cooccurrence  # noqa: E402
 
 BUDGET = (100, 10_000, 0.8, 10_000)          # walks, steps, rand_prob, evaluation seed (training streams use seeds 0-9)
-CHMM = import_cscg_module(ROOT.parents[2])
+CHMM = import_cscg_module(ROOT if (ROOT / "external/naturecomm_cscg").exists() else ROOT.parents[2])   # clone: <repo>/external; worktree: main checkout
 
 
 def walk_context(level, out):
@@ -71,9 +71,11 @@ def walk_decoder(n_clones):
         if DEVICE == "gpu":                                  # Apple GPU through the jax-mps plugin (float32 only)
             assert BATCH["dtype"] == "float32", "the GPU backend has no float64"
             os.environ["JAX_PLATFORMS"] = "mps"
-        site = str(next((ROOT / (".venv-jax" if DEVICE == "cpu" else ".venv-jaxmps") / "lib").glob("python3.*")) / "site-packages")
-        if site not in sys.path:
-            sys.path.append(site)                            # JAX lives in .venv-jax; every other package stays the project's
+        import importlib.util
+        if importlib.util.find_spec("jax") is None:          # legacy layout: JAX lives in .venv-jax / .venv-jaxmps (unified uv env: installed)
+            site = str(next((ROOT / (".venv-jax" if DEVICE == "cpu" else ".venv-jaxmps") / "lib").glob("python3.*")) / "site-packages")
+            if site not in sys.path:
+                sys.path.append(site)                        # every other package stays the project's
         sys.path.insert(0, str(HERE)); import em_core  # noqa: F401  (sets the CPU / threading flags before JAX starts)
         from jax_landscape_projection import WalkDecoder
         _DECODERS[key] = WalkDecoder(n_clones, **BATCH, cache_dir=ROOT / "results/diagnostics/em_rooms/jax_cache")
