@@ -1,5 +1,23 @@
 # MercuryV5
 
+## Authoritative v5 study results
+
+The authoritative evaluation records for `main_study` and `cscg_batch_sweep` are under
+`results/current/action_alignment_rerun/evaluation_v5/studies/<study_name>`.
+Both use protocol `evaluation-v5-nonself-v2-835996d8e9ad60d3`. Its frozen CSCG
+inference matches training batches: it prepends one overlap sample, resets the
+inference state from the frozen model for each batch, uses forward–backward
+posterior marginals, and excludes overlap context from state and NLL scoring.
+No model parameters are updated during evaluation. The stored record metrics and
+protocol IDs retain this provenance. The generic `canonical-v5` evaluator remains
+available for other evaluations.
+
+The main-study statistical scripts, batch-size sensitivity plot, and v5
+postprocessor select these records by default. Their root and protocol CLI
+arguments can select other records; the postprocessor can also read another
+study root's own `protocol.json`. Coverage reports are in each study's
+`reports/<protocol_id>/coverage.json` directory.
+
 MercuryV5 is an experimental research codebase for:
 - generating maze datasets,
 - running sensory + latent learning pipelines,
