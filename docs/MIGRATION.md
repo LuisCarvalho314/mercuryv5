@@ -19,6 +19,10 @@ git clone https://github.com/vicariousinc/naturecomm_cscg external/naturecomm_cs
 git -C external/naturecomm_cscg checkout 3168ccb263d1afd62e4a4b844698aaf630e88ce2
 ```
 
+**Copy `src/maze_environment/LEVEL.py` from the Mac working copy by hand** (it is deliberately never committed). The
+local version adds the empty-room levels (`empty_room`, `EMPTY_ROOM_FIRST_LEVEL = 26`, +34 lines) that the N6, N7 and
+R9x5 rooms use; with the committed version those rooms fail (`IndexError` in `level_sensor`). L23 works either way.
+
 ## 2. Environment (one uv project)
 
 All dependencies are in `pyproject.toml` / `uv.lock`; JAX is an extra chosen per machine:
@@ -95,8 +99,9 @@ PYTHONPATH=.:src .venv/bin/python $S/verify_reproduction.py $PWD /tmp/repro.json
 
 On the Mac (2026-12-22): integrity 0 problems over 18,336 checkpoints, 800 problems, 1,753 done records, 12,264
 evaluation files, 15,777 desmoothing files; reproduction: S_TV_A identical to 6 decimals in all 6 cases (GT and GT2,
-full and lag-1 decoders, steps 1,000–20,000, 5k–40k transitions), largest field difference 7.6e-6 — both with the old
-environments and with the unified `uv sync --extra cpu` environment (`verify_reproduction*.json`). Expect float32
+full and lag-1 decoders, steps 1,000–20,000, 5k–40k transitions), largest field difference 7.6e-6 — with the old
+environments, with the unified `uv sync --extra cpu` environment (`verify_reproduction*.json`), and from a fresh clone
+of this branch (upstream CSCG at the pinned commit, Mac `LEVEL.py` copied, data linked read-only) — all identical. Expect float32
 argmax ties to differ occasionally on another backend (GPU, other JAX version): each cache records its JAX version.
 
 ## 6. Sweep state at the stop (details: `docs/migration/SWEEP_STATE_2026-12-22.md`)
