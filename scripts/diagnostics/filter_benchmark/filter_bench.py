@@ -36,9 +36,11 @@ def rss():
 
 
 def jax_setup():
-    site = str(next((ROOT / ".venv-jax" / "lib").glob("python3.*")) / "site-packages")
-    if site not in sys.path:
-        sys.path.append(site)
+    import importlib.util
+    if importlib.util.find_spec("jax") is None:                  # legacy layout (unified uv env: JAX installed)
+        site = str(next((ROOT / ".venv-jax" / "lib").glob("python3.*")) / "site-packages")
+        if site not in sys.path:
+            sys.path.append(site)
     sys.path.insert(0, str(ROOT / "scripts" / "em_prob")); sys.path.insert(0, str(ROOT / "scripts"))
     import em_core as ec  # noqa: F401  (CPU, single-thread XLA flags before JAX starts)
     import jax
