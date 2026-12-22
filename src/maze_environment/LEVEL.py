@@ -223,6 +223,36 @@ level_23 = [
 #     min_row=1, max_row=17, min_col=1, max_col=17, values_only=True
 # ):
 #     level_10.append(value)
+def empty_room(n: int, height: int | None = None) -> list[str]:
+    """n (wide) x height (high, default n) open cells inside a one-cell wall border; start marker top-left
+    (as level_23, an 8 x 5 empty room)."""
+    h = n if height is None else int(height)
+    inner = [" " * n for _ in range(h)]
+    inner[0] = "P" + " " * (n - 1)
+    return ["X" * (n + 2), *(f"X{row}X" for row in inner), "X" * (n + 2)]
+
+
+EMPTY_ROOM_SIZES = tuple(range(6, 13))
+EMPTY_ROOM_FIRST_LEVEL = 26
+empty_rooms = [empty_room(n) for n in EMPTY_ROOM_SIZES]
+
+
+def empty_room_level(n: int) -> int:
+    """Level index of the N x N empty room."""
+    return EMPTY_ROOM_FIRST_LEVEL + EMPTY_ROOM_SIZES.index(int(n))
+
+
+# Empty rectangular rooms (width, height), after the square rooms: level 33 = 9 x 5.
+RECT_ROOM_SIZES = ((9, 5),)
+RECT_ROOM_FIRST_LEVEL = EMPTY_ROOM_FIRST_LEVEL + len(EMPTY_ROOM_SIZES)
+rect_rooms = [empty_room(w, h) for w, h in RECT_ROOM_SIZES]
+
+
+def rect_room_level(width: int, height: int) -> int:
+    """Level index of the width x height empty rectangular room."""
+    return RECT_ROOM_FIRST_LEVEL + RECT_ROOM_SIZES.index((int(width), int(height)))
+
+
 levels = [
     level_0,
     level_1,
@@ -250,6 +280,10 @@ levels = [
     level_23,
     # Colour-tile mazes (floor-colour sensor): level 24 = colour level0, 25 = colour level1.
     *colour_tile_levels,
+    # Empty square rooms (cardinal-distance sensor): level 26 + (N - 6) = N x N open cells, N = 6 .. 12.
+    *empty_rooms,
+    # Empty rectangular rooms (cardinal-distance sensor): level 33 = 9 x 5 open cells.
+    *rect_rooms,
 ]
 
 
