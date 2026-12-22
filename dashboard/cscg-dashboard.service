@@ -1,0 +1,15 @@
+[Unit]
+Description=CSCG results dashboard (read-only, 127.0.0.1:8787)
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/cscg-dashboard/server.py --repo %h/mercury/mercuryv5 --existing %h/mercury/existing-dashboard --port 8787
+Restart=on-failure
+RestartSec=5
+# Always yields to training and evaluation
+Nice=15
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target

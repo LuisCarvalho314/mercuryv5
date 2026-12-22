@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CSCG results</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><h1>CSCG results</h1><nav aria-label="Sections"><a href="#sweep" id="tab-sweep">CUDA pilot and expanded sweep</a><a href="#existing" id="tab-existing">Existing dashboard</a></nav><span id="fresh" role="status"></span></header>
+<main id="existing" hidden></main>
+<main id="sweep">
+  <section id="s-live"><h2>Sweep progress and resources</h2><div id="live"></div></section>
+  <div id="filters" role="group" aria-label="Filters"></div>
+  <div id="legacy-banner" hidden><strong>⚠ Legacy smoothed results.</strong> These scores come from pseudocount-smoothed transition tensors and the CPU evaluator, so do not compare them with the unsmoothed scores. The causal decoder here is lag-1, not a pure filter. Open-loop, fallback and leave-one-walk scores were not recorded.</div>
+  <div id="rules" role="group" aria-label="Learning rules"></div>
+  <section><h2>Convergence</h2><div class="card" id="c-conv"></div></section>
+  <section><h2>Map similarity by data budget and teacher half-life</h2><div class="card" id="c-heat"></div></section>
+  <section><h2>Open-loop prediction</h2><div class="card" id="c-ol"></div></section>
+  <section><h2>Full smoothing and causal filtering</h2><div class="card" id="c-fc"></div><div class="card" id="c-scatter"></div></section>
+  <section><h2>Empty transition rows and fallback use</h2><div class="card" id="c-cov"></div><div class="card" id="c-fb"></div><div class="card" id="c-fp"></div></section>
+  <section><h2>Throughput</h2><p class="scope">The filters above do not apply to these benchmarks.</p><div class="card" id="c-gpu"></div><div class="two"><div class="card" id="c-modes"></div><div class="card" id="c-evalrate"></div><div class="card" id="c-cpu"></div><div class="card" id="c-base"></div></div></section>
+</main>
+<div id="tip" hidden></div>
+<script src="/app.js"></script></body></html>
